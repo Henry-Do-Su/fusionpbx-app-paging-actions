@@ -1,0 +1,215 @@
+--      Paging Actions - index.lua
+--      Version: MPL 1.1
+--
+--      The contents of this file are subject to the Mozilla Public License Version
+--      1.1 (the "License"); you may not use this file except in compliance with
+--      the License. You may obtain a copy of the License at
+--      http://www.mozilla.org/MPL/
+--
+--      Software distributed under the License is distributed on an "AS IS" basis,
+--      WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
+--      for the specific language governing rights and limitations under the
+--      License.
+--
+--      The Original Code is Paging Actions for FusionPBX.
+--
+--      ENTRY POINTS
+--        From the dialplan (a caller dialled a start or cancel code). The
+--        dialplan written by the FusionPBX app sets pa_* channel variables:
+--
+--          <action application="lua" data="app/paging_actions/index.lua"/>
+--
+--        From the API (the FusionPBX GUI, or the dialplan entry point above
+--        launching the detached controller):
+--
+--          luarun app/paging_actions/index.lua run    <payload>
+--          luarun app/paging_actions/index.lua cancel <payload>
+--
+--      All of the real logic lives in resources/engine.lua.
+
+--find the scripts directory (FusionPBX defines scripts_dir in its config)
+        pcall(require, "resources.functions.config")
+        local base = (scripts_dir or freeswitch.getGlobalVariable("script_dir") or "/usr/share/freeswitch/scripts")
+                .. "/app/paging_actions"
+        local engine = assert(loadfile(base .. "/resources/engine.lua"))()
+
+--tones
+        local TONE_ERROR     = "tone_stream://%(500,500,480,620);loops=3"
+        local TONE_ACCEPTED  = "tone_stream://%(200,100,640);%(200,100,640)"
+        local TONE_CANCELLED = "tone_stream://%(200,100,640);%(200,100,640);%(200,100,640)"
+
+--build the environment the engine runs in
+        local api = freeswitch.API()
+        local function make_env(sleep)
+                return {
+                        api = function(cmd)
+                                local r = api:executeString(cmd)
+                                if r == nil then return "" end
+                                return tostring(r)
+                        end,
+                        sleep = sleep,
+                        now = function() return os.time() end,
+                        log = function(level, msg)
+                                freeswitch.consoleLog(level, "[paging_actions] " .. msg .. "\n")
+                        end,
+                        uuid = function()
+                                return engine.trim(api:executeString("create_uuid"))
+                        end,
+                        file_exists = function(path)
+                                local f = io.open(path, "rb")
+                                if f then f:close() return true end
+                                return false
+                        end,
+                }
+        end
+
+------------------------------------------------------------------------
+-- API entry point: no caller, this is the detached controller or a
+-- cancel requested by the GUI
+------------------------------------------------------------------------
+        if not session then
+                local env = make_env(function(ms) freeswitch.msleep(ms) end)
+
+                local args = {}
+                for i = 1, #(argv or {}) do args[#args + 1] = argv[i] end
+                if args[1] == "paging_actions" then table.remove(args, 1) end --launched through app.lua
+
+                local command = args[1]
+                local raw = engine.decode_payload(args[2])
+                if command == "cancel" then raw.mode = "cancel" end
+                local cfg, err = engine.normalize(function(k) return raw[k] end)
+                if not cfg then
+                        env.log("ERR", "cannot " .. tostring(command) .. ": " .. tostring(err))
+                        return
+                end
+
+                if command == "run" then
+                        local result = engine.run(env, cfg)
+                        env.log("NOTICE", "[" .. cfg.uuid .. "] run result: " .. tostring(result))
+                elseif command == "cancel" then
+                        local result = engine.cancel(env, cfg)
+                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel result: " .. tostring(result))
+                else
+                        env.log("ERR", "unknown command '" .. tostring(command) .. "' (expected run or cancel)")
+                end
+                return
+        end
+
+------------------------------------------------------------------------
+-- Dialplan entry point: a caller dialled a start or a cancel code
+------------------------------------------------------------------------
+        if not session:ready() then return end
+
+        local env = make_env(function(ms)
+                --session:sleep keeps the caller's media flowing; it returns at once after a hangup
+                if session:ready() then session:sleep(ms) else freeswitch.msleep(ms) end
+        end)
+
+        local function fail(message)
+                env.log("ERR", message)
+                if session:ready() then
+                        session:execute("playback", TONE_ERROR)
+                        session:hangup("NORMAL_CLEARING")
+                end
+        end
+
+        local function pin_ok(pins)
+                if pins == "" then return true end
+                session:sleep(500)
+                local digits = session:playAndGetDigits(2, 20, 3, 3000, "#", "phrase:voicemail_enter_pass:#", "", "\\d+")
+                for pin in pins:gmatch("[^,]+") do
+                        if digits == pin then return true end
+                end
+                env.log("WARNING", "PIN authentication failed")
+                if session:ready() then session:streamFile("phrase:voicemail_fail_auth:#") end
+                return false
+        end
+
+        local function start_controller(cfg, store)
+                env.api("luarun " .. base .. "/index.lua run " .. engine.payload_from(cfg))
+                --wait for the controller to take the lock (a little longer if a previous
+                --run of the same action is still sweeping up after itself)
+                for _ = 1, 100 do
+                        if not session:ready() then return false end
+                        session:sleep(100)
+                        if engine.status(env, store, cfg.uuid) == "active" then return true end
+                end
+                return false
+        end
+
+        local function main()
+                session:answer()
+                session:sleep(200)
+
+                --read the variables the dialplan set
+                local raw = {}
+                for _, key in ipairs(engine.KEYS) do
+                        raw[key] = session:getVariable("pa_" .. key)
+                end
+                raw.domain_name = session:getVariable("domain_name") or raw.domain_name
+                raw.domain_uuid = session:getVariable("domain_uuid") or raw.domain_uuid
+                raw.initiator = session:getVariable("sip_from_user")
+                raw.anchor_uuid = session:getVariable("uuid")
+                raw.rtp_secure_media = session:getVariable("rtp_secure_media")
+                raw.source = "dial"
+
+                local cfg, err = engine.normalize(function(k) return raw[k] end)
+                if not cfg then return fail(tostring(err)) end
+
+                if not pin_ok(cfg.pin) then
+                        session:hangup("NORMAL_CLEARING")
+                        return
+                end
+
+                --cancel code
+                if cfg.mode == "cancel" then
+                        local result = engine.cancel(env, cfg)
+                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": " .. result)
+                        if session:ready() then
+                                session:execute("playback", (result == "cancelled") and TONE_CANCELLED or TONE_ERROR)
+                                session:hangup("NORMAL_CLEARING")
+                        end
+                        return
+                end
+
+                --start code
+                if cfg.type == "broadcast" and not env.file_exists(cfg.file) then
+                        return fail("[" .. cfg.uuid .. "] audio file not found or not readable: " .. cfg.file)
+                end
+
+                local store = engine.Store.new(env)
+                local state = engine.status(env, store, cfg.uuid)
+                env.log("NOTICE", "[" .. cfg.uuid .. "] " .. cfg.type .. " '" .. cfg.name .. "' requested by "
+                        .. cfg.initiator .. " (currently " .. state .. ")")
+
+                if cfg.type == "page" then
+                        --one live page at a time: a second caller gets a busy signal
+                        if state == "active" then
+                                session:execute("playback", TONE_ERROR)
+                                session:hangup("NORMAL_CLEARING")
+                                return
+                        end
+                        --belt and braces: stop every paged phone the instant the caller hangs up
+                        session:setVariable("api_hangup_hook", engine.hupall_command(cfg.uuid))
+                        if not start_controller(cfg, store) then
+                                return fail("[" .. cfg.uuid .. "] the controller did not start")
+                        end
+                        session:execute("playback", TONE_ACCEPTED)
+                        session:execute("conference", engine.conference_bridge(cfg) .. "+flags{endconf}")
+                        return
+                end
+
+                --recorded broadcast: dialling the code again while it is running is harmless
+                if state ~= "active" then
+                        if not start_controller(cfg, store) then
+                                return fail("[" .. cfg.uuid .. "] the controller did not start")
+                        end
+                end
+                --the caller listens in, muted, and can hang up whenever they like:
+                --the broadcast does not depend on this call in any way
+                session:execute("playback", TONE_ACCEPTED)
+                session:execute("conference", engine.conference_bridge(cfg) .. "+flags{mute}")
+        end
+
+        local ok, problem = pcall(main)
+        if not ok then fail("unexpected error: " .. tostring(problem)) end
