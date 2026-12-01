@@ -1,0 +1,10 @@
+<extension name="Lockdown cancel" continue="false" uuid="29edf817-ec45-4d51-989a-81a403233e08">
+        <condition field="destination_number" expression="^\*91$">
+                <action application="set" data="pa_uuid=e196b67e-cf84-4b71-9a2e-24287e133aa4"/>
+                <action application="set" data="pa_mode=cancel"/>
+                <action application="set" data="pa_type=broadcast"/>
+                <action application="set" data="pa_name=Lockdown"/>
+                <action application="set" data="pa_domain_name=localhost"/>
+                <action application="lua" data="app/paging_actions/index.lua"/>
+        </condition>
+</extension>

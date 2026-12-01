@@ -1,0 +1,24 @@
+<extension name="Lockdown" continue="false" uuid="26fa10c3-148b-4267-b456-f1ea80480725">
+        <condition field="destination_number" expression="^\*90$">
+                <action application="set" data="pa_uuid=e196b67e-cf84-4b71-9a2e-24287e133aa4"/>
+                <action application="set" data="pa_mode=start"/>
+                <action application="set" data="pa_type=broadcast"/>
+                <action application="set" data="pa_name=Lockdown"/>
+                <action application="set" data="pa_domain_name=localhost"/>
+                <action application="set" data="pa_destination_mode=selected"/>
+                <action application="set" data="pa_destinations=1000,1001,1002,1003,2000-2004,3000"/>
+                <action application="set" data="pa_file=/var/lib/freeswitch/recordings/localhost/lockdown_loop.wav"/>
+                <action application="set" data="pa_loops=0"/>
+                <action application="set" data="pa_persistent=true"/>
+                <action application="set" data="pa_timeout=3600"/>
+                <action application="set" data="pa_skip_busy=false"/>
+                <action application="set" data="pa_profile=paging_actions"/>
+                <action application="set" data="pa_start_delay=2"/>
+                <action application="set" data="pa_retry_interval=15"/>
+                <action application="set" data="pa_originate_timeout=20"/>
+                <action application="set" data="pa_originate_rate=20"/>
+                <action application="set" data="pa_auto_answer=call_info"/>
+                <action application="set" data="pa_alert_info=Ring Answer"/>
+                <action application="lua" data="app/paging_actions/index.lua"/>
+        </condition>
+</extension>
