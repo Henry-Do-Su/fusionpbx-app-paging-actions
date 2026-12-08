@@ -178,7 +178,8 @@ test("lockdown: loops natively until cancelled, caller-independent", function()
         local run = f:spawn(function(env) return engine.run(env, cfg) end)
         local cancel = f:spawn(function(env) return engine.cancel(env, cfg) end, 600)
 
-        local members_mid, lock_mid
+        local members_mid, lock_mid, lock_early
+        f:at(1, function() lock_early = engine.parse_lock(f.hash["paging_actions_" .. UUID]) end)
         f:at(300, function()
                 members_mid = f:member_count(CONF)
                 lock_mid = engine.parse_lock(f.hash["paging_actions_" .. UUID])
@@ -188,6 +189,8 @@ test("lockdown: loops natively until cancelled, caller-independent", function()
         eq(run.result, "cancelled"); eq(cancel.result, "cancelled")
         eq(members_mid, 3, "all three phones were in the conference")
         check(lock_mid and lock_mid.members == 3 and lock_mid.targets == 3, "heartbeat reports members")
+        check(lock_early and lock_early.targets == 3 and lock_early.state == "running",
+                "the phone count is published at the start, before the first heartbeat")
         eq(#f.originated, 3, "three legs, no retries")
         eq(f.total_plays, 1, "one play command for ten minutes of looping")
         eq(#f:commands("{loops=inf}"), 1, "native infinite loop")

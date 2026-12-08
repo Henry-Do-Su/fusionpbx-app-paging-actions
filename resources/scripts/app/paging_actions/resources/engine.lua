@@ -675,6 +675,12 @@ function M.run(env, cfg)
                 end
                 log("NOTICE", string.format("starting %s '%s' for %d destination(s), conference %s",
                         cfg.type, cfg.name, #order, name))
+                -- publish the number of phones straight away, so the list page does not
+                -- show "0 / 0 phones" until the first heartbeat
+                do
+                        local held = M.parse_lock(store:get(cfg.uuid))
+                        if held and held.run_id == lock.run_id then store:set(cfg.uuid, M.format_lock(lock)) end
+                end
 
                 local per_tick = math.max(1, math.floor(cfg.originate_rate * M.TICK_MS / 1000))
                 local play = { conf_seen_at = nil, issued_at = nil, seen_playing = false, warned = false, failures = 0 }
