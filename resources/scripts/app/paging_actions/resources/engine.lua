@@ -53,6 +53,10 @@ M.SWEEP_SECONDS     = 3      -- how often leg liveness is checked
 M.LEG_GRACE_SECONDS = 2      -- bgapi is asynchronous; do not judge a leg before this
 M.MAX_DESTINATIONS  = 2000
 M.MAX_RANGE         = 1000
+-- Sent as the caller ID number when an action does not set one. With no number
+-- FreeSWITCH sends 0000000000, which a redial could route out through a carrier;
+-- letters cannot be matched by a numeric outbound route.
+M.DEFAULT_CID_NUMBER = "page"
 
 ------------------------------------------------------------------------
 -- small pure helpers
@@ -232,6 +236,7 @@ function M.normalize(getter)
         if cfg.cid_name == "" then cfg.cid_name = (cfg.name ~= "" and cfg.name) or "Page" end
         cfg.cid_number = raw.cid_number or ""
         if cfg.cid_number ~= "" and not M.is_safe_number(cfg.cid_number) then cfg.cid_number = "" end
+        if cfg.cid_number == "" then cfg.cid_number = M.DEFAULT_CID_NUMBER end
 
         cfg.profile = raw.profile or ""
         if not cfg.profile:match("^[%w_%-]+$") then
@@ -449,6 +454,7 @@ function M.originate_command(cfg, ext, leg_uuid)
                 M.TAG_VAR .. "=" .. cfg.uuid,
                 "ignore_early_media=true",
                 "hangup_after_bridge=false",
+                "conference_controls=none", --no keypad controls: a paged phone can never unmute itself
                 "originate_timeout=" .. cfg.originate_timeout,
                 "origination_caller_id_name='" .. cfg.cid_name .. "'",
                 "origination_caller_id_number=" .. cfg.cid_number,

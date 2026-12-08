@@ -63,8 +63,8 @@ $text['description-paging_action_cancel_extension']['en-gb'] = "Code dialled fro
 $text['label-paging_action_pin_number']['en-us'] = "PIN";
 $text['label-paging_action_pin_number']['en-gb'] = "PIN";
 
-$text['description-paging_action_pin_number']['en-us'] = "Optional. When set, callers must enter the PIN to start or cancel. Separate several PINs with commas.";
-$text['description-paging_action_pin_number']['en-gb'] = "Optional. When set, callers must enter the PIN to start or cancel. Separate several PINs with commas.";
+$text['description-paging_action_pin_number']['en-us'] = "Optional. When set, callers must enter the PIN to start or cancel, and get three attempts. Separate several PINs with commas.";
+$text['description-paging_action_pin_number']['en-gb'] = "Optional. When set, callers must enter the PIN to start or cancel, and get three attempts. Separate several PINs with commas.";
 
 $text['label-destinations']['en-us'] = "Phones";
 $text['label-destinations']['en-gb'] = "Phones";
@@ -150,8 +150,8 @@ $text['description-paging_action_caller_id_name']['en-gb'] = "Name shown on the 
 $text['label-paging_action_caller_id_number']['en-us'] = "Caller ID Number";
 $text['label-paging_action_caller_id_number']['en-gb'] = "Caller ID Number";
 
-$text['description-paging_action_caller_id_number']['en-us'] = "Number shown on the paged phones. Leave empty so that a missed page cannot be called back.";
-$text['description-paging_action_caller_id_number']['en-gb'] = "Number shown on the paged phones. Leave empty so that a missed page cannot be called back.";
+$text['description-paging_action_caller_id_number']['en-us'] = "Number shown on the paged phones. If left empty, the word page is sent, so a missed page cannot be called back.";
+$text['description-paging_action_caller_id_number']['en-gb'] = "Number shown on the paged phones. If left empty, the word page is sent, so a missed page cannot be called back.";
 
 $text['label-paging_action_enabled']['en-us'] = "Enabled";
 $text['label-paging_action_enabled']['en-gb'] = "Enabled";

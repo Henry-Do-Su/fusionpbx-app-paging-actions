@@ -11,8 +11,8 @@ It was written to replace hand-maintained per-tenant dialplans and scripts for a
 Version 1.0.0.
 
 - **GUI:** exercised in a browser on FusionPBX 5.6.8 and master with PostgreSQL (install, create, edit, validation, copy, toggle, delete, start, stop, tenant permissions, dialplan regeneration on upgrade).
-- **Lua:** 273 automated checks against a simulated FreeSWITCH (see Tests below).
-- **Live:** run on FreeSWITCH 1.11.4 with Yealink phones. Confirmed there: start code, auto-answer, playback, the caller hanging up without stopping the announcement, the caller's own phone being paged afterwards, the cancel code, and cancelling a phone that was still ringing.
+- **Lua:** 301 automated checks against a simulated FreeSWITCH (see Tests below).
+- **Live:** run on FreeSWITCH 1.11.4 with Yealink phones. Confirmed there: start code, auto-answer, playback, the caller hanging up without stopping the announcement, the caller's own phone being paged afterwards, the cancel code, cancelling a phone that was still ringing, the cancel code with nothing running, a second caller joining a running announcement, a live page ending when the caller hangs up, Call back, a fixed number of loops, the PIN on both codes, and the status shown in the list.
 - **Not yet confirmed on a live switch:** dialling the start code twice, Call back, a fixed number of loops, Start/Stop from the GUI, live pages, and behaviour under load. Work through the checklist below on a test PBX before relying on those.
 
 ## Requirements
@@ -93,11 +93,13 @@ Open Applications > Paging Actions and add an action.
 | Time limit | Hard stop in seconds. Defaults to an hour; 0 for no limit. |
 | Call back | Keep re-calling phones that hang up, were busy or were unreachable, every 15 seconds. |
 | Skip busy phones | Leave phones that are on a call alone. |
-| PIN | If set, asked for on both the start and the cancel code. |
+| PIN | If set, asked for on both the start and the cancel code. A wrong entry is announced and the caller is asked again, three attempts in all, then the call is ended. |
 
-What the person dialling hears: two short beeps mean the action was accepted, then the announcement itself (they are listening in, muted, and can hang up without affecting it). Three short beeps after the cancel code mean it was stopped. A slow two-tone signal means it could not start, the PIN was wrong, there was nothing to cancel, or (for a live page) someone else is already paging.
+What the person dialling hears: two short beeps mean the action was accepted, then the announcement itself (they are listening in, muted, and can hang up without affecting it). Three short beeps after the cancel code mean it was stopped. A slow two-tone signal means it could not start, there was nothing to cancel, or (for a live page) someone else is already paging. A wrong PIN is answered with the voicemail "login incorrect" prompt and another try.
 
-The list page shows what each action is doing right now, for example "Active 14 / 20 phones 10:02:31". Users with the `paging_action_control` permission can start a recorded announcement or stop anything from there.
+Keypad controls are switched off for everyone in the page, so a paged phone cannot unmute itself or change anything by pressing keys.
+
+The list page shows what each action is doing right now, for example "Active 14 / 20 phones 10:02:31". Users with the `paging_action_control` permission get a Start or Stop button on each row (Start for an idle recorded announcement, Stop for anything that is running), and the same two buttons at the top of the page for several ticked rows at once. A live page can only be started from a phone.
 
 **Do not copy the generated dialplans into another domain by hand.** Each dialplan carries its action's ID, so two domains would share one lock and one hang-up tag, and a cancel in one would drop the other's phones. Create the action in each domain through the GUI.
 
@@ -141,8 +143,8 @@ The tests exist so the engine can be changed without a PBX and real phones. They
 | --- | --- |
 | `tests/run.sh` | One command to run before committing: lints every PHP and Lua file, then runs both test suites. |
 | `tests/lua/fake_switch.lua` | A small in-memory stand-in for FreeSWITCH. It implements only the API commands the engine sends (hash, originate, conference play / play_status / hup, hupall, uuid_exists, show registrations / channels) on a virtual clock, with several engine calls running side by side. An hour-long announcement with a cancel arriving from a second "thread" runs in milliseconds. |
-| `tests/lua/test_engine.lua` | 219 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery. |
-| `tests/lua/test_index.lua` | 54 checks that run the real `index.lua` with a mocked caller: PIN handling, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
+| `tests/lua/test_engine.lua` | 223 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery. |
+| `tests/lua/test_index.lua` | 78 checks that run the real `index.lua` with a mocked caller: PIN handling, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
 | `tests/fixtures/dialplan_start.xml`, `dialplan_cancel.xml` | Dialplan XML captured from a real FusionPBX after saving an action. A test feeds them to the engine. |
 | `tests/fixtures/gui_start_payload.txt` | The command payload the GUI Start button sent on a real FusionPBX. A test decodes it and runs it. |
 
@@ -157,8 +159,8 @@ sh tests/run.sh
 Or the Lua suites alone:
 
 ```sh
-lua5.3 tests/lua/test_engine.lua      # 219 checks passed, 0 failed
-lua5.3 tests/lua/test_index.lua       # 54 checks passed, 0 failed
+lua5.3 tests/lua/test_engine.lua      # 223 checks passed, 0 failed
+lua5.3 tests/lua/test_index.lua       # 78 checks passed, 0 failed
 ```
 
 ## Default settings
@@ -204,7 +206,7 @@ fs_cli -x "luarun app/paging_actions/index.lua cancel uuid=<action id>&domain_na
 
 ## Known limits
 
-- With Caller ID Number left empty, FreeSWITCH sends `0000000000`. Check your outbound routes do not match it, or set a number your dialplan cannot route.
+- With Caller ID Number left empty, the word `page` is sent as the number, so a missed page cannot be called back. If you set a number, pick one your dialplan cannot route.
 - The lock lives in the memory of one FreeSWITCH. Two switches serving the same domain would not coordinate.
 - An announcement does not survive a FreeSWITCH restart.
 - Recordings stored only in the database (base64 storage) are not supported; the file must exist on disk.

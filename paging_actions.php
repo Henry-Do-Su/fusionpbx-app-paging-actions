@@ -290,7 +290,17 @@
                 echo "  <td>".escape($row['paging_action_extension'])."&nbsp;</td>\n";
                 echo "  <td>".escape($row['paging_action_cancel_extension'])."&nbsp;</td>\n";
                 echo "  <td>".$destination_label."&nbsp;</td>\n";
-                echo "  <td class='no-wrap'>".$status_label."&nbsp;</td>\n";
+                //a start or stop button on the row itself, so nothing has to be ticked first
+                $row_button = '';
+                if ($can_control) {
+                        if (in_array($status['state'], ['active', 'stopping', 'stale'], true)) {
+                                $row_button = button::create(['type'=>'button','label'=>$text['button-stop'],'icon'=>'stop','id'=>'btn_stop_'.$x,'style'=>'margin-left: 12px;','collapse'=>'never','onclick'=>"list_self_check('checkbox_".$x."'); paging_action_buttons(); modal_open('modal-stop','btn_stop_confirm');"]);
+                        }
+                        elseif ($row['paging_action_type'] != 'page' && $row['paging_action_enabled'] == 'true') {
+                                $row_button = button::create(['type'=>'button','label'=>$text['button-start'],'icon'=>$settings->get('theme', 'button_icon_play', 'play'),'id'=>'btn_start_'.$x,'style'=>'margin-left: 12px;','collapse'=>'never','onclick'=>"list_self_check('checkbox_".$x."'); paging_action_buttons(); modal_open('modal-start','btn_start_confirm');"]);
+                        }
+                }
+                echo "  <td class='no-link no-wrap'>".$status_label.$row_button."&nbsp;</td>\n";
                 if ($can_edit) {
                         echo "  <td class='no-link center'>\n";
                         echo button::create(['type'=>'submit','class'=>'link','label'=>$text['label-'.$row['paging_action_enabled']],'title'=>$text['button-toggle'],'onclick'=>"list_self_check('checkbox_".$x."'); list_action_set('toggle'); list_form_submit('form_list')"]);

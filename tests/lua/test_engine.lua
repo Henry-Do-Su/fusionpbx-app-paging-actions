@@ -132,6 +132,12 @@ test("normalize validates and applies defaults", function()
         cfg = config()
         eq(cfg.profile, "paging_actions"); eq(cfg.loops, 0); eq(cfg.start_delay, 2)
         eq(cfg.retry_interval, 15); eq(cfg.auto_answer, "call_info")
+        -- no caller ID number set: never let FreeSWITCH fall back to 0000000000
+        eq(cfg.cid_number, "page", "default caller id number")
+        check(engine.originate_command(cfg, "1001", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+                :find("origination_caller_id_number=page,", 1, true), "originate carries the default number")
+        eq(config({ cid_number = "5000" }).cid_number, "5000", "a number that was set is kept")
+        eq(config({ cid_number = "50 00;x" }).cid_number, "page", "an unsafe number falls back to the default")
 
         -- a cancel does not need a file
         cfg, err = engine.normalize(function(k)

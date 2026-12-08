@@ -37,6 +37,8 @@
         local TONE_ERROR     = "tone_stream://%(500,500,480,620);loops=3"
         local TONE_ACCEPTED  = "tone_stream://%(200,100,640);%(200,100,640)"
         local TONE_CANCELLED = "tone_stream://%(200,100,640);%(200,100,640);%(200,100,640)"
+        local TONE_TAIL_MS   = 400 --pause after a final tone, before the hangup
+        local PIN_ATTEMPTS   = 3
 
 --build the environment the engine runs in
         local api = freeswitch.API()
@@ -105,23 +107,35 @@
                 if session:ready() then session:sleep(ms) else freeswitch.msleep(ms) end
         end)
 
-        local function fail(message)
-                env.log("ERR", message)
+        --play a tone, then leave a moment before hanging up so the end of it is not cut off
+        local function finish(tone)
                 if session:ready() then
-                        session:execute("playback", TONE_ERROR)
+                        session:execute("playback", tone)
+                        session:sleep(TONE_TAIL_MS)
                         session:hangup("NORMAL_CLEARING")
                 end
         end
 
+        local function fail(message)
+                env.log("ERR", message)
+                finish(TONE_ERROR)
+        end
+
+        --ask for the PIN the way voicemail does: a wrong or empty entry is announced and
+        --the caller is asked again, up to PIN_ATTEMPTS times
         local function pin_ok(pins)
                 if pins == "" then return true end
                 session:sleep(500)
-                local digits = session:playAndGetDigits(2, 20, 3, 3000, "#", "phrase:voicemail_enter_pass:#", "", "\\d+")
-                for pin in pins:gmatch("[^,]+") do
-                        if digits == pin then return true end
+                for attempt = 1, PIN_ATTEMPTS do
+                        if not session:ready() then return false end
+                        local digits = session:playAndGetDigits(1, 20, 1, 3000, "#", "phrase:voicemail_enter_pass:#", "", "\\d+")
+                        for pin in pins:gmatch("[^,]+") do
+                                if digits == pin then return true end
+                        end
+                        if not session:ready() then return false end
+                        env.log("WARNING", "PIN attempt " .. attempt .. " of " .. PIN_ATTEMPTS .. " failed")
+                        session:streamFile("phrase:voicemail_fail_auth:#")
                 end
-                env.log("WARNING", "PIN authentication failed")
-                if session:ready() then session:streamFile("phrase:voicemail_fail_auth:#") end
                 return false
         end
 
@@ -157,7 +171,11 @@
                 if not cfg then return fail(tostring(err)) end
 
                 if not pin_ok(cfg.pin) then
-                        session:hangup("NORMAL_CLEARING")
+                        if session:ready() then
+                                env.log("WARNING", "[" .. cfg.uuid .. "] " .. cfg.mode .. " refused for " .. cfg.initiator
+                                        .. ": no valid PIN after " .. PIN_ATTEMPTS .. " attempts")
+                                session:hangup("NORMAL_CLEARING")
+                        end
                         return
                 end
 
@@ -165,10 +183,7 @@
                 if cfg.mode == "cancel" then
                         local result = engine.cancel(env, cfg)
                         env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": " .. result)
-                        if session:ready() then
-                                session:execute("playback", (result == "cancelled") and TONE_CANCELLED or TONE_ERROR)
-                                session:hangup("NORMAL_CLEARING")
-                        end
+                        finish((result == "cancelled") and TONE_CANCELLED or TONE_ERROR)
                         return
                 end
 
@@ -182,11 +197,14 @@
                 env.log("NOTICE", "[" .. cfg.uuid .. "] " .. cfg.type .. " '" .. cfg.name .. "' requested by "
                         .. cfg.initiator .. " (currently " .. state .. ")")
 
+                --no conference keypad controls for the caller either: a stray key press
+                --must never mute the announcer or change the volume
+                session:setVariable("conference_controls", "none")
+
                 if cfg.type == "page" then
                         --one live page at a time: a second caller gets a busy signal
                         if state == "active" then
-                                session:execute("playback", TONE_ERROR)
-                                session:hangup("NORMAL_CLEARING")
+                                finish(TONE_ERROR)
                                 return
                         end
                         --belt and braces: stop every paged phone the instant the caller hangs up

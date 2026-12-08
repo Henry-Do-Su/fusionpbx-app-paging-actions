@@ -104,7 +104,14 @@ local function world(opts)
                 function s:sleep(ms) if alive() then coroutine.yield(ms) end end
                 function s:getVariable(k) return channel_vars[k] end
                 function s:setVariable(k, v) self.vars[k] = v channel_vars[k] = v end
-                function s:playAndGetDigits() return behaviour.digits or "" end
+                -- behaviour.digits is one entry used every time, or a list with one entry per prompt
+                s.prompts = 0
+                function s:playAndGetDigits()
+                        self.prompts = self.prompts + 1
+                        if behaviour.hangup_at_prompt == self.prompts then end_call() return "" end
+                        if type(behaviour.digits) == "table" then return behaviour.digits[self.prompts] or "" end
+                        return behaviour.digits or ""
+                end
                 function s:streamFile(x) self.executed[#self.executed + 1] = "streamFile " .. x end
                 function s:hangup() end_call() end
                 function s:execute(app, data)
@@ -220,6 +227,64 @@ test("wrong PIN starts nothing; right PIN works for start and cancel", function(
         check(still_running ~= nil and still_running >= 2, "a wrong PIN on the cancel code did not stop it")
         check(executed(bad_cancel, "voicemail_fail_auth"), "bad cancel rejected")
         check(w.said("run result: cancelled"), "right PIN cancelled it")
+end)
+
+test("PIN: three attempts, like voicemail", function()
+        local function count(session, pattern)
+                local n = 0
+                for _, e in ipairs(session.executed) do if e:find(pattern, 1, true) then n = n + 1 end end
+                return n
+        end
+
+        -- three wrong entries: asked three times, told three times, then hung up, nothing started
+        local w = world()
+        local f = w.fake
+        local bad = w.dial("1002", start_vars({ pa_pin = "4321" }), 0, { digits = { "1111", "", "43210" } })
+        check(f:run(60), "finished")
+        eq(bad.prompts, 3, "asked three times"); eq(count(bad, "voicemail_fail_auth"), 3, "told three times")
+        check(bad.hung_up, "hung up after the third wrong entry")
+        eq(#w.luarun, 0, "nothing launched"); eq(f.originated, nil)
+        check(w.said("no valid PIN after 3 attempts"), "refusal logged")
+
+        -- right on the second attempt: starts
+        w = world(); f = w.fake
+        local second = w.dial("1002", start_vars({ pa_pin = "4321" }), 0, { digits = { "1234", "4321" }, hangup_after = 20 })
+        f:run(25)
+        eq(second.prompts, 2, "asked twice"); eq(count(second, "voicemail_fail_auth"), 1, "told once")
+        eq(#w.luarun, 1, "started after the correct PIN")
+
+        -- right on the third attempt: the cancel code works
+        local third = w.dial("1003", { pa_uuid = UUID, pa_mode = "cancel", pa_pin = "4321" }, 30, { digits = { "1", "22", "4321" } })
+        check(f:run(300), "finished")
+        eq(third.prompts, 3); check(w.said("run result: cancelled"), "third attempt cancelled it")
+
+        -- a one-digit PIN can be entered
+        w = world(); f = w.fake
+        w.dial("1002", start_vars({ pa_pin = "7" }), 0, { digits = "7", hangup_after = 5 })
+        f:run(10)
+        eq(#w.luarun, 1, "one-digit PIN accepted")
+
+        -- hanging up during the prompt: no further prompts, nothing started
+        w = world(); f = w.fake
+        local gone = w.dial("1002", start_vars({ pa_pin = "4321" }), 0, { digits = "1111", hangup_at_prompt = 2 })
+        check(f:run(60), "finished")
+        eq(gone.prompts, 2, "stopped asking once the caller had gone"); eq(count(gone, "voicemail_fail_auth"), 1)
+        eq(#w.luarun, 0)
+end)
+
+test("keypad controls are off for the caller and every paged phone", function()
+        local w = world()
+        local f = w.fake
+        local s = w.dial("1002", start_vars(), 0, { hangup_after = 5 })
+        f:at(10, function() w.dial("1003", cancel_vars, 0) end)
+        check(f:run(300), "finished")
+        eq(s.vars.conference_controls, "none", "caller")
+        local seen = 0
+        for _, cmd in ipairs(f:commands("^bgapi originate")) do
+                seen = seen + 1
+                check(cmd:find("conference_controls=none", 1, true), "paged leg: " .. cmd)
+        end
+        check(seen >= 3, "originates inspected (" .. seen .. ")")
 end)
 
 test("missing recording: error tone, nothing launched", function()
