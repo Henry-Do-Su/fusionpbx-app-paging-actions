@@ -216,9 +216,19 @@ class paging_actions {
 
                 $xml = "<extension name=\"".xml::sanitize($name)."\" continue=\"false\" uuid=\"".xml::sanitize($dialplan_uuid)."\">\n";
                 $xml .= "       <condition field=\"destination_number\" expression=\"".xml::sanitize(self::code_expression($code))."\">\n";
+                $pin = '';
                 foreach ($this->variables($row, $domain_name, $mode) as $key => $value) {
                         if ($value === '' || $value === null) { continue; }
+                        if ($key === 'pin') { $pin = $value; continue; }
                         $xml .= "               <action application=\"set\" data=\"pa_".$key."=".xml::sanitize($value)."\"/>\n";
+                }
+                if ($pin !== '') {
+                        //the PIN is set last, with the application log switched off around it, and the
+                        //Lua script removes the variable as soon as it has read it: this keeps the PIN
+                        //out of the call detail record of whoever dials the code
+                        $xml .= "               <action application=\"set\" data=\"disable_app_log=true\"/>\n";
+                        $xml .= "               <action application=\"set\" data=\"pa_pin=".xml::sanitize($pin)."\"/>\n";
+                        $xml .= "               <action application=\"set\" data=\"disable_app_log=false\"/>\n";
                 }
                 $xml .= "               <action application=\"lua\" data=\"".self::SCRIPT."\"/>\n";
                 $xml .= "       </condition>\n";

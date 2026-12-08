@@ -160,6 +160,9 @@
                 for _, key in ipairs(engine.KEYS) do
                         raw[key] = session:getVariable("pa_" .. key)
                 end
+                --the PIN has been read: remove it from the channel straight away, so it is not
+                --written into the call detail record of this call (an empty value deletes it)
+                if raw.pin and raw.pin ~= "" then session:setVariable("pa_pin", "") end
                 raw.domain_name = session:getVariable("domain_name") or raw.domain_name
                 raw.domain_uuid = session:getVariable("domain_uuid") or raw.domain_uuid
                 raw.initiator = session:getVariable("sip_from_user")

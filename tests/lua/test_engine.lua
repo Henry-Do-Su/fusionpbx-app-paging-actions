@@ -611,6 +611,26 @@ test("dialplan written by the GUI is understood by the engine", function()
         check(cancel ~= nil and cancel.mode == "cancel" and cancel.uuid == cfg.uuid, "cancel dialplan targets the same action")
 end)
 
+test("a PIN is set last in the dialplan, with the application log off around it", function()
+        local xml = read("dialplan_start_pin.xml")
+        local lines = {}
+        for line in xml:gmatch("[^\n]+") do
+                local app, data = line:match('application="([^"]*)" data="([^"]*)"')
+                if app then lines[#lines + 1] = app .. " " .. data end
+        end
+        local n = #lines
+        eq(lines[n], "lua app/paging_actions/index.lua", "the script runs last")
+        eq(lines[n - 1], "set disable_app_log=false", "application log back on before the script")
+        check(lines[n - 2]:find("^set pa_pin="), "the PIN is the last variable set")
+        eq(lines[n - 3], "set disable_app_log=true", "application log off just before the PIN")
+        local pins = 0
+        for _, l in ipairs(lines) do if l:find("pa_pin=", 1, true) then pins = pins + 1 end end
+        eq(pins, 1, "the PIN appears once")
+        local vars = channel_variables(xml)
+        local cfg = engine.normalize(function(k) return vars["pa_" .. k] end)
+        check(cfg ~= nil and cfg.pin == "4321,9999", "the engine still reads the PIN")
+end)
+
 test("payload sent by the GUI Start button runs end to end", function()
         local payload = read("gui_start_payload.txt"):gsub("%s+$", "")
         check(not payload:find("[%s']"), "payload is a single safe token")

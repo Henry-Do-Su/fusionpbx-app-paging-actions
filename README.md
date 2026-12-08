@@ -11,7 +11,7 @@ It was written to replace hand-maintained per-tenant dialplans and scripts for a
 Version 1.0.0.
 
 - **GUI:** exercised in a browser on FusionPBX 5.6.8 and master with PostgreSQL (install, create, edit, validation, copy, toggle, delete, start, stop, tenant permissions, dialplan regeneration on upgrade).
-- **Lua:** 302 automated checks against a simulated FreeSWITCH (see Tests below).
+- **Lua:** 318 automated checks against a simulated FreeSWITCH (see Tests below).
 - **Live:** run on FreeSWITCH 1.11.4 with Yealink phones. Confirmed there: start code, auto-answer, playback, the caller hanging up without stopping the announcement, the caller's own phone being paged afterwards, the cancel code, cancelling a phone that was still ringing, the cancel code with nothing running, a second caller joining a running announcement, a live page ending when the caller hangs up, Call back, a fixed number of loops, the PIN on both codes, and the status shown in the list.
 - **Not yet confirmed on a live switch:** dialling the start code twice, Call back, a fixed number of loops, Start/Stop from the GUI, live pages, and behaviour under load. Work through the checklist below on a test PBX before relying on those.
 
@@ -143,9 +143,10 @@ The tests exist so the engine can be changed without a PBX and real phones. They
 | --- | --- |
 | `tests/run.sh` | One command to run before committing: lints every PHP and Lua file, then runs both test suites. |
 | `tests/lua/fake_switch.lua` | A small in-memory stand-in for FreeSWITCH. It implements only the API commands the engine sends (hash, originate, conference play / play_status / hup, hupall, uuid_exists, show registrations / channels) on a virtual clock, with several engine calls running side by side. An hour-long announcement with a cancel arriving from a second "thread" runs in milliseconds. |
-| `tests/lua/test_engine.lua` | 224 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery. |
-| `tests/lua/test_index.lua` | 78 checks that run the real `index.lua` with a mocked caller: PIN handling, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
+| `tests/lua/test_engine.lua` | 230 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery. |
+| `tests/lua/test_index.lua` | 88 checks that run the real `index.lua` with a mocked caller: PIN handling, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
 | `tests/fixtures/dialplan_start.xml`, `dialplan_cancel.xml` | Dialplan XML captured from a real FusionPBX after saving an action. A test feeds them to the engine. |
+| `tests/fixtures/dialplan_start_pin.xml` | The same, for an action with a PIN. A test checks the PIN is set last, with the application log off around it. |
 | `tests/fixtures/gui_start_payload.txt` | The command payload the GUI Start button sent on a real FusionPBX. A test decodes it and runs it. |
 
 The fixtures are the contract between the PHP and the Lua. If someone renames a variable on one side and not the other, the fixture tests fail. If you change `variables()` in the PHP class or `KEYS` in `engine.lua` on purpose, save an action on a test PBX and replace the fixtures with the new output.
@@ -159,8 +160,8 @@ sh tests/run.sh
 Or the Lua suites alone:
 
 ```sh
-lua5.3 tests/lua/test_engine.lua      # 224 checks passed, 0 failed
-lua5.3 tests/lua/test_index.lua       # 78 checks passed, 0 failed
+lua5.3 tests/lua/test_engine.lua      # 230 checks passed, 0 failed
+lua5.3 tests/lua/test_index.lua       # 88 checks passed, 0 failed
 ```
 
 ## Default settings
@@ -207,6 +208,8 @@ fs_cli -x "luarun app/paging_actions/index.lua cancel uuid=<action id>&domain_na
 ## Known limits
 
 - With Caller ID Number left empty, the word `page` is sent as the number, so a missed page cannot be called back. If you set a number, pick one your dialplan cannot route.
+- A PIN is kept out of call detail records: the dialplan switches the application log off while it sets the PIN, and the script deletes the variable as soon as it has read it. The PIN is still readable in the dialplan itself (Dialplan Manager) and in FreeSWITCH debug logging.
+- Each paged phone gets its own call detail record. A phone that is not registered is never called, so it has no record.
 - The lock lives in the memory of one FreeSWITCH. Two switches serving the same domain would not coordinate.
 - An announcement does not survive a FreeSWITCH restart.
 - Recordings stored only in the database (base64 storage) are not supported; the file must exist on disk.

@@ -103,7 +103,12 @@ local function world(opts)
                 function s:answer() end
                 function s:sleep(ms) if alive() then coroutine.yield(ms) end end
                 function s:getVariable(k) return channel_vars[k] end
-                function s:setVariable(k, v) self.vars[k] = v channel_vars[k] = v end
+                function s:setVariable(k, v)
+                        self.vars[k] = v
+                        -- FreeSWITCH deletes a channel variable that is set to an empty value
+                        if v == "" then channel_vars[k] = nil else channel_vars[k] = v end
+                end
+                s.channel_vars = channel_vars
                 -- behaviour.digits is one entry used every time, or a list with one entry per prompt
                 s.prompts = 0
                 function s:playAndGetDigits()
@@ -270,6 +275,37 @@ test("PIN: three attempts, like voicemail", function()
         check(f:run(60), "finished")
         eq(gone.prompts, 2, "stopped asking once the caller had gone"); eq(count(gone, "voicemail_fail_auth"), 1)
         eq(#w.luarun, 0)
+end)
+
+test("the PIN is removed from the call before anything else happens", function()
+        -- right PIN, wrong PIN and a caller who hangs up at the prompt: in every case the
+        -- channel variable is gone, so it cannot reach the call detail record
+        local w = world()
+        local f = w.fake
+        local good = w.dial("1002", start_vars({ pa_pin = "4321" }), 0, { digits = "4321", hangup_after = 5 })
+        f:run(10)
+        eq(good.channel_vars.pa_pin, nil, "after a correct PIN"); eq(#w.luarun, 1, "and it still started")
+
+        w = world(); f = w.fake
+        local bad = w.dial("1002", start_vars({ pa_pin = "4321" }), 0, { digits = "1111" })
+        check(f:run(60), "finished")
+        eq(bad.channel_vars.pa_pin, nil, "after three wrong entries"); eq(#w.luarun, 0)
+
+        w = world(); f = w.fake
+        local gone = w.dial("1002", start_vars({ pa_pin = "4321" }), 0, { digits = "1111", hangup_at_prompt = 1 })
+        check(f:run(60), "finished")
+        eq(gone.channel_vars.pa_pin, nil, "after hanging up at the prompt")
+
+        w = world(); f = w.fake
+        local cancel = w.dial("1003", { pa_uuid = UUID, pa_mode = "cancel", pa_pin = "4321" }, 0, { digits = "4321" })
+        check(f:run(60), "finished")
+        eq(cancel.channel_vars.pa_pin, nil, "on the cancel code")
+
+        -- no PIN configured: nothing is touched
+        w = world(); f = w.fake
+        local open = w.dial("1002", start_vars(), 0, { hangup_after = 5 })
+        f:run(10)
+        eq(open.vars.pa_pin, nil, "no PIN, no write")
 end)
 
 test("keypad controls are off for the caller and every paged phone", function()
