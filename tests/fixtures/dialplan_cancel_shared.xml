@@ -1,0 +1,14 @@
+<extension name="Paging actions cancel" continue="false" uuid="d3387938-928f-4381-b3de-f7c1fc271a63">
+       <condition field="destination_number" expression="^\*66$">
+               <action application="set" data="pa_uuid=df18c689-4e24-4e08-86d9-21e91347ae9d"/>
+               <action application="set" data="pa_mode=cancel"/>
+               <action application="set" data="pa_type=broadcast"/>
+               <action application="set" data="pa_name=Paging actions"/>
+               <action application="set" data="pa_domain_name=localhost"/>
+               <action application="set" data="pa_uuids=df18c689-4e24-4e08-86d9-21e91347ae9d,53424a16-66cf-4132-a9bf-c8849e9032f8"/>
+               <action application="set" data="disable_app_log=true"/>
+               <action application="set" data="pa_pin=2468"/>
+               <action application="set" data="disable_app_log=false"/>
+               <action application="lua" data="app/paging_actions/index.lua"/>
+       </condition>
+</extension>

@@ -385,5 +385,65 @@ test("GUI start and stop (luarun with a payload, no session)", function()
 end)
 
 ------------------------------------------------------------------------
+-- a cancel code shared by several actions
+------------------------------------------------------------------------
+
+local UUID2 = "0b6f4c1e-52a7-4f0e-9d3b-7a1c2e4f6a80"
+local UUID3 = "7c2d9e10-3b4a-4c5d-8e6f-112233445566"
+local CONF2 = "pa-" .. UUID2 .. "@" .. DOMAIN
+local function shared_cancel(overrides)
+        local v = { pa_uuid = UUID, pa_uuids = UUID .. "," .. UUID2 .. "," .. UUID3, pa_mode = "cancel", pa_type = "broadcast", pa_name = "Paging actions" }
+        for k, val in pairs(overrides or {}) do v[k] = val end
+        return v
+end
+
+test("one cancel code stops two announcements that are both running", function()
+        local w = world()
+        local f = w.fake
+        w.dial("1001", start_vars({ pa_destinations = "1002,1003" }), 0, { hangup_after = 5 })
+        w.dial("1004", start_vars({ pa_uuid = UUID2, pa_name = "Partial lockdown", pa_destinations = "1005,1006" }), 2, { hangup_after = 5 })
+        local both
+        f:at(50, function() both = (f:member_count(CONF) or 0) > 0 and (f:member_count(CONF2) or 0) > 0 end)
+        local canceller = w.dial("1007", shared_cancel(), 60)
+        check(f:run(300), "finished")
+        eq(#w.luarun, 2, "two controllers were running"); check(both, "both announcements were playing")
+        check(executed(canceller, "640%);%%%(200,100,640%);%%%(200,100,640%)$"), "three beeps")
+        check(w.said("cancelled %(2 of 3 running%)"), "the log says how many were stopped")
+        eq(f:count_tagged(UUID), 0); eq(f:count_tagged(UUID2), 0)
+        eq(f.conferences[CONF], nil); eq(f.conferences[CONF2], nil)
+        eq(f.hash["paging_actions_" .. UUID], nil); eq(f.hash["paging_actions_" .. UUID2], nil)
+end)
+
+test("a shared cancel code works when only the second action is running", function()
+        local w = world()
+        local f = w.fake
+        w.dial("1004", start_vars({ pa_uuid = UUID2, pa_destinations = "1005,1006" }), 0, { hangup_after = 5 })
+        local canceller = w.dial("1007", shared_cancel(), 40)
+        local again = w.dial("1007", shared_cancel(), 100)
+        check(f:run(300), "finished")
+        check(executed(canceller, "640%);%%%(200,100,640%);%%%(200,100,640%)$"), "three beeps")
+        check(w.said("cancelled %(1 of 3 running%)"))
+        eq(f:count_tagged(UUID2), 0); eq(f.conferences[CONF2], nil)
+        check(executed(again, "480,620"), "error tone once nothing is running")
+        check(w.said("idle %(0 of 3 running%)"))
+end)
+
+test("a shared cancel code with a PIN: any of the PINs stops them, a wrong one does not", function()
+        local w = world()
+        local f = w.fake
+        w.dial("1001", start_vars({ pa_destinations = "1002,1003" }), 0, { hangup_after = 5 })
+        local bad = w.dial("1007", shared_cancel({ pa_pin = "1111,2222" }), 20, { digits = "9999" })
+        local still
+        f:at(50, function() still = f:member_count(CONF) end)
+        local good = w.dial("1007", shared_cancel({ pa_pin = "1111,2222" }), 60, { digits = "2222" })
+        check(f:run(300), "finished")
+        check(executed(bad, "voicemail_fail_auth"), "wrong PIN refused")
+        check(still ~= nil and still >= 2, "still running after the wrong PIN")
+        check(executed(good, "640%);%%%(200,100,640%);%%%(200,100,640%)$"), "second PIN accepted")
+        eq(good.channel_vars.pa_pin, nil, "PIN removed from the channel")
+        eq(f:count_tagged(UUID), 0)
+end)
+
+------------------------------------------------------------------------
 print(string.format("%d checks passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

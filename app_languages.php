@@ -57,8 +57,8 @@ $text['description-paging_action_extension']['en-gb'] = "Code dialled to start t
 $text['label-paging_action_cancel_extension']['en-us'] = "Cancel code";
 $text['label-paging_action_cancel_extension']['en-gb'] = "Cancel code";
 
-$text['description-paging_action_cancel_extension']['en-us'] = "Code dialled from any phone to stop the announcement, for example *91. Strongly recommended when the recording loops.";
-$text['description-paging_action_cancel_extension']['en-gb'] = "Code dialled from any phone to stop the announcement, for example *91. Strongly recommended when the recording loops.";
+$text['description-paging_action_cancel_extension']['en-us'] = "Code dialled from any phone to stop the announcement, for example *91. Strongly recommended when the recording loops. Several recorded announcements may use the same cancel code: dialling it stops whichever are running.";
+$text['description-paging_action_cancel_extension']['en-gb'] = "Code dialled from any phone to stop the announcement, for example *91. Strongly recommended when the recording loops. Several recorded announcements may use the same cancel code: dialling it stops whichever are running.";
 
 $text['label-paging_action_pin_number']['en-us'] = "PIN";
 $text['label-paging_action_pin_number']['en-gb'] = "PIN";
@@ -206,6 +206,12 @@ $text['message-code_format']['en-gb'] = "may only contain digits, * and #";
 
 $text['message-code_in_use']['en-us'] = "is already used by another paging action";
 $text['message-code_in_use']['en-gb'] = "is already used by another paging action";
+
+$text['message-not_enabled']['en-us'] = "not enabled, because another enabled paging action already uses";
+$text['message-not_enabled']['en-gb'] = "not enabled, because another enabled paging action already uses";
+
+$text['message-cancel_shared']['en-us'] = "The cancel code is shared, so dialling it also stops:";
+$text['message-cancel_shared']['en-gb'] = "The cancel code is shared, so dialling it also stops:";
 
 $text['message-codes_equal']['en-us'] = "The start code and the cancel code must be different.";
 $text['message-codes_equal']['en-gb'] = "The start code and the cancel code must be different.";

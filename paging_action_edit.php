@@ -212,7 +212,7 @@
                                 if ($code !== paging_actions::sanitize_code($code) || strlen($code) > 20) {
                                         $errors[] = $text['label-'.$field]." ".$text['message-code_format'];
                                 }
-                                elseif ($obj->code_in_use($domain_uuid, $code, $paging_action_uuid)) {
+                                elseif ($paging_action['paging_action_enabled'] === 'true' && $obj->code_in_use($domain_uuid, $code, $paging_action_uuid, $field === 'paging_action_cancel_extension' ? 'cancel' : 'start')) {
                                         $errors[] = $text['label-'.$field]." ".$code." ".$text['message-code_in_use'];
                                 }
                         }
@@ -261,6 +261,10 @@
                                 $conflicts = $obj->conflicts($row);
                                 if (!empty($conflicts)) {
                                         message::add($text['message-conflict']." ".escape(implode(', ', $conflicts)), 'alert', 10000);
+                                }
+                                $sharers = $paging_action['paging_action_enabled'] === 'true' ? $obj->cancel_sharers($row) : [];
+                                if (!empty($sharers)) {
+                                        message::add($text['message-cancel_shared']." ".escape(implode(', ', $sharers)), 'positive', 10000);
                                 }
                                 if ($is_broadcast && !file_exists($audio_file)) {
                                         message::add($text['message-file_missing']." ".escape($audio_file), 'alert', 10000);

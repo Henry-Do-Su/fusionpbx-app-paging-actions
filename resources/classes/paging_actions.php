@@ -179,6 +179,11 @@ class paging_actions {
                 $variables['domain_name'] = $domain_name;
                 $variables['pin'] = self::sanitize_pin($row['paging_action_pin_number'] ?? '');
                 if ($mode === 'cancel') {
+                        //a cancel code shared by several actions names every one of them
+                        $uuids = array_values(array_filter((array) ($row['cancel_uuids'] ?? []), 'is_uuid'));
+                        if (count($uuids) > 1) {
+                                $variables['uuids'] = implode(',', $uuids);
+                        }
                         return $variables;
                 }
 
@@ -259,7 +264,7 @@ class paging_actions {
          *
          * @return array the row as saved (with its uuids)
          */
-        public function save(array $row, string $domain_name): array {
+        public function save(array $row, string $domain_name, bool $sync = true): array {
                 $type = self::type_of($row);
                 $enabled = self::is_true($row['paging_action_enabled'] ?? true) ? 'true' : 'false';
                 $order = (int) $this->settings->get('paging_actions', 'dialplan_order', 200);
@@ -267,14 +272,10 @@ class paging_actions {
                 if (!is_uuid($row['paging_action_uuid'] ?? '')) { $row['paging_action_uuid'] = uuid(); }
                 if (!is_uuid($row['dialplan_uuid'] ?? '')) { $row['dialplan_uuid'] = uuid(); }
 
-                //a cancel code only exists for recorded announcements: a live page ends when the caller hangs up
+                //a cancel code only exists for recorded announcements: a live page ends when the caller hangs up.
+                //its dialplan belongs to the code, not to this action (see sync_cancel), so only the link is kept here
                 $row['paging_action_cancel_extension'] = $type === 'broadcast' ? self::sanitize_code($row['paging_action_cancel_extension'] ?? '') : '';
-                $previous_cancel_dialplan_uuid = is_uuid($row['cancel_dialplan_uuid'] ?? '') ? $row['cancel_dialplan_uuid'] : null;
-                $has_cancel = $row['paging_action_cancel_extension'] !== '';
-                if ($has_cancel && $previous_cancel_dialplan_uuid === null) {
-                        $row['cancel_dialplan_uuid'] = uuid();
-                }
-                if (!$has_cancel) {
+                if ($row['paging_action_cancel_extension'] === '' || !is_uuid($row['cancel_dialplan_uuid'] ?? '')) {
                         $row['cancel_dialplan_uuid'] = null;
                 }
 
@@ -309,24 +310,18 @@ class paging_actions {
                         $array['paging_actions'][0]['paging_action_recording_uuid'] = null;
                 }
 
-                //the dialplans
-                $modes = ['start' => $row['dialplan_uuid']];
-                if ($has_cancel) { $modes['cancel'] = $row['cancel_dialplan_uuid']; }
-                $y = 0;
-                foreach ($modes as $mode => $dialplan_uuid) {
-                        $array['dialplans'][$y]['dialplan_uuid'] = $dialplan_uuid;
-                        $array['dialplans'][$y]['domain_uuid'] = $row['domain_uuid'];
-                        $array['dialplans'][$y]['app_uuid'] = self::APP_UUID;
-                        $array['dialplans'][$y]['dialplan_name'] = self::sanitize_text($row['paging_action_name'] ?? '').($mode === 'cancel' ? ' cancel' : '');
-                        $array['dialplans'][$y]['dialplan_number'] = $mode === 'cancel' ? $row['paging_action_cancel_extension'] : self::sanitize_code($row['paging_action_extension'] ?? '');
-                        $array['dialplans'][$y]['dialplan_context'] = $domain_name;
-                        $array['dialplans'][$y]['dialplan_continue'] = 'false';
-                        $array['dialplans'][$y]['dialplan_xml'] = $this->dialplan_xml($row, $domain_name, $mode, $dialplan_uuid);
-                        $array['dialplans'][$y]['dialplan_order'] = $order;
-                        $array['dialplans'][$y]['dialplan_enabled'] = $enabled;
-                        $array['dialplans'][$y]['dialplan_description'] = $row['paging_action_description'] ?? '';
-                        $y++;
-                }
+                //the dialplan of the start code
+                $array['dialplans'][0]['dialplan_uuid'] = $row['dialplan_uuid'];
+                $array['dialplans'][0]['domain_uuid'] = $row['domain_uuid'];
+                $array['dialplans'][0]['app_uuid'] = self::APP_UUID;
+                $array['dialplans'][0]['dialplan_name'] = self::sanitize_text($row['paging_action_name'] ?? '');
+                $array['dialplans'][0]['dialplan_number'] = $row['paging_action_extension'];
+                $array['dialplans'][0]['dialplan_context'] = $domain_name;
+                $array['dialplans'][0]['dialplan_continue'] = 'false';
+                $array['dialplans'][0]['dialplan_xml'] = $this->dialplan_xml($row, $domain_name, 'start', $row['dialplan_uuid']);
+                $array['dialplans'][0]['dialplan_order'] = $order;
+                $array['dialplans'][0]['dialplan_enabled'] = $enabled;
+                $array['dialplans'][0]['dialplan_description'] = $row['paging_action_description'] ?? '';
 
                 //save, with the permissions needed for the dialplans
                 $p = permissions::new();
@@ -336,13 +331,146 @@ class paging_actions {
                 unset($array);
                 foreach ($temporary as $permission) { $p->delete($permission, 'temp'); }
 
-                //the cancel code was removed: remove its dialplan
-                if (!$has_cancel && $previous_cancel_dialplan_uuid !== null) {
-                        $this->delete_dialplans([$previous_cancel_dialplan_uuid]);
+                //the cancel codes of the domain
+                if ($sync) {
+                        $links = $this->sync_cancel((string) $row['domain_uuid'], $domain_name);
+                        $row['cancel_dialplan_uuid'] = $links[$row['paging_action_uuid']] ?? null;
                 }
 
                 $this->clear_cache($domain_name);
                 return $row;
+        }
+
+        /**
+         * Write the cancel dialplans of one domain: one per cancel code, however many
+         * recorded announcements use that code. Dialling the code stops whichever of
+         * them are running. Also removes dialplans of this app that no action refers
+         * to any more (a cancel code that was changed or removed, a deleted action).
+         *
+         * A disabled action is left out of the list; the dialplan is disabled when
+         * every action behind the code is disabled. When the actions have PINs, any
+         * one of those PINs is accepted.
+         *
+         * @return array paging_action_uuid => cancel dialplan uuid (or null)
+         */
+        public function sync_cancel(string $domain_uuid, string $domain_name): array {
+                if (!is_uuid($domain_uuid)) { return []; }
+                $order = (int) $this->settings->get('paging_actions', 'dialplan_order', 200);
+
+                $sql = "select paging_action_uuid, paging_action_name, paging_action_type, paging_action_cancel_extension, ";
+                $sql .= "paging_action_pin_number, paging_action_enabled, paging_action_description, cancel_dialplan_uuid ";
+                $sql .= "from v_paging_actions ";
+                $sql .= "where domain_uuid = :domain_uuid ";
+                $sql .= "order by paging_action_name asc, paging_action_uuid asc ";
+                $parameters['domain_uuid'] = $domain_uuid;
+                $actions = $this->database->select($sql, $parameters, 'all');
+                unset($sql, $parameters);
+                if (!is_array($actions)) { $actions = []; }
+
+                //group the recorded announcements by cancel code
+                $groups = [];
+                $links = [];
+                foreach ($actions as $action) {
+                        $links[$action['paging_action_uuid']] = null;
+                        $code = self::type_of($action) === 'broadcast' ? self::sanitize_code($action['paging_action_cancel_extension'] ?? '') : '';
+                        if ($code !== '') {
+                                $groups[$code][] = $action;
+                        }
+                }
+
+                //one dialplan per code
+                $array = [];
+                $claimed = [];
+                $x = 0;
+                foreach ($groups as $code => $members) {
+                        $code = (string) $code;
+                        //keep a dialplan the code already has
+                        $dialplan_uuid = null;
+                        foreach ($members as $member) {
+                                $candidate = $member['cancel_dialplan_uuid'] ?? '';
+                                if (is_uuid($candidate) && !isset($claimed[$candidate])) {
+                                        $dialplan_uuid = $candidate;
+                                        break;
+                                }
+                        }
+                        if ($dialplan_uuid === null) { $dialplan_uuid = uuid(); }
+                        $claimed[$dialplan_uuid] = true;
+
+                        $enabled = array_values(array_filter($members, function ($member) { return self::is_true($member['paging_action_enabled']); }));
+                        $listed = !empty($enabled) ? $enabled : $members;
+                        $shared = count($listed) > 1;
+                        $pins = [];
+                        foreach ($listed as $member) {
+                                $pins[] = $member['paging_action_pin_number'] ?? '';
+                        }
+                        $cancel_row = [
+                                'paging_action_uuid' => $listed[0]['paging_action_uuid'],
+                                'paging_action_type' => 'broadcast',
+                                'paging_action_name' => $shared ? 'Paging actions' : ($listed[0]['paging_action_name'] ?? ''),
+                                'paging_action_cancel_extension' => $code,
+                                'paging_action_pin_number' => self::sanitize_pin(implode(',', $pins)),
+                                'cancel_uuids' => array_column($listed, 'paging_action_uuid'),
+                        ];
+                        $names = [];
+                        foreach ($listed as $member) {
+                                $names[] = self::sanitize_text($member['paging_action_name'] ?? '');
+                        }
+
+                        $array['dialplans'][$x]['dialplan_uuid'] = $dialplan_uuid;
+                        $array['dialplans'][$x]['domain_uuid'] = $domain_uuid;
+                        $array['dialplans'][$x]['app_uuid'] = self::APP_UUID;
+                        $array['dialplans'][$x]['dialplan_name'] = self::sanitize_text($cancel_row['paging_action_name']).' cancel';
+                        $array['dialplans'][$x]['dialplan_number'] = $code;
+                        $array['dialplans'][$x]['dialplan_context'] = $domain_name;
+                        $array['dialplans'][$x]['dialplan_continue'] = 'false';
+                        $array['dialplans'][$x]['dialplan_xml'] = $this->dialplan_xml($cancel_row, $domain_name, 'cancel', $dialplan_uuid);
+                        $array['dialplans'][$x]['dialplan_order'] = $order;
+                        $array['dialplans'][$x]['dialplan_enabled'] = !empty($enabled) ? 'true' : 'false';
+                        $array['dialplans'][$x]['dialplan_description'] = $shared ? 'Stops: '.implode(', ', $names) : ($listed[0]['paging_action_description'] ?? '');
+                        $x++;
+
+                        foreach ($members as $member) {
+                                $links[$member['paging_action_uuid']] = $dialplan_uuid;
+                        }
+                }
+
+                //point each action at the dialplan of its cancel code
+                $y = 0;
+                foreach ($actions as $action) {
+                        $current = is_uuid($action['cancel_dialplan_uuid'] ?? '') ? $action['cancel_dialplan_uuid'] : null;
+                        if ($current !== $links[$action['paging_action_uuid']]) {
+                                $array['paging_actions'][$y]['paging_action_uuid'] = $action['paging_action_uuid'];
+                                $array['paging_actions'][$y]['domain_uuid'] = $domain_uuid;
+                                $array['paging_actions'][$y]['cancel_dialplan_uuid'] = $links[$action['paging_action_uuid']];
+                                $y++;
+                        }
+                }
+
+                if (!empty($array)) {
+                        $p = permissions::new();
+                        $temporary = ['paging_action_edit', 'dialplan_add', 'dialplan_edit'];
+                        foreach ($temporary as $permission) { $p->add($permission, 'temp'); }
+                        $this->database->save($array);
+                        unset($array);
+                        foreach ($temporary as $permission) { $p->delete($permission, 'temp'); }
+                }
+
+                //dialplans of this app, in this domain, that no action refers to any more
+                $sql = "select dialplan_uuid from v_dialplans ";
+                $sql .= "where domain_uuid = :domain_uuid ";
+                $sql .= "and app_uuid = :app_uuid ";
+                $sql .= "and dialplan_uuid not in (select dialplan_uuid from v_paging_actions where domain_uuid = :domain_uuid and dialplan_uuid is not null) ";
+                $sql .= "and dialplan_uuid not in (select cancel_dialplan_uuid from v_paging_actions where domain_uuid = :domain_uuid and cancel_dialplan_uuid is not null) ";
+                $parameters['domain_uuid'] = $domain_uuid;
+                $parameters['app_uuid'] = self::APP_UUID;
+                $orphans = $this->database->select($sql, $parameters, 'all');
+                unset($sql, $parameters);
+                if (is_array($orphans) && !empty($orphans)) {
+                        $this->delete_dialplans(array_column($orphans, 'dialplan_uuid'));
+                }
+
+                $this->clear_cache($domain_name);
+                return $links;
         }
 
         private function delete_dialplans(array $dialplan_uuids): void {
@@ -402,12 +530,25 @@ class paging_actions {
         }
 
         /**
-         * True when another action in the domain already uses the code as its start or cancel code.
+         * True when the code cannot be given to an action because another enabled
+         * action in the domain already answers it.
+         *
+         * A start code must be the only thing on its number. A cancel code may be
+         * shared with the cancel codes of other recorded announcements (dialling it
+         * stops whichever are running) but never with a start code.
+         *
+         * @param string $use 'start' or 'cancel': how the action being saved wants to use the code
          */
-        public function code_in_use(string $domain_uuid, string $code, ?string $except_uuid = null): bool {
+        public function code_in_use(string $domain_uuid, string $code, ?string $except_uuid = null, string $use = 'start'): bool {
                 $sql = "select count(*) from v_paging_actions ";
                 $sql .= "where domain_uuid = :domain_uuid ";
-                $sql .= "and (paging_action_extension = :code or paging_action_cancel_extension = :code) ";
+                $sql .= "and paging_action_enabled = 'true' ";
+                if ($use === 'cancel') {
+                        $sql .= "and paging_action_extension = :code ";
+                }
+                else {
+                        $sql .= "and (paging_action_extension = :code or (paging_action_type <> 'page' and paging_action_cancel_extension = :code)) ";
+                }
                 $parameters['domain_uuid'] = $domain_uuid;
                 $parameters['code'] = $code;
                 if (is_uuid($except_uuid)) {
@@ -415,6 +556,47 @@ class paging_actions {
                         $parameters['except_uuid'] = $except_uuid;
                 }
                 return (int) $this->database->select($sql, $parameters, 'column') > 0;
+        }
+
+        /**
+         * The codes of an action that another enabled action already answers.
+         * Checked whenever an action is enabled, from the edit page or the Toggle button.
+         *
+         * @return array list of codes, empty when the action can be enabled
+         */
+        public function clashes(array $row): array {
+                $found = [];
+                $start = self::sanitize_code($row['paging_action_extension'] ?? '');
+                $cancel = self::type_of($row) === 'broadcast' ? self::sanitize_code($row['paging_action_cancel_extension'] ?? '') : '';
+                if ($start !== '' && $this->code_in_use((string) $row['domain_uuid'], $start, $row['paging_action_uuid'] ?? null, 'start')) {
+                        $found[] = $start;
+                }
+                if ($cancel !== '' && $this->code_in_use((string) $row['domain_uuid'], $cancel, $row['paging_action_uuid'] ?? null, 'cancel')) {
+                        $found[] = $cancel;
+                }
+                return $found;
+        }
+
+        /**
+         * Names of the other enabled recorded announcements that share this action's cancel code.
+         */
+        public function cancel_sharers(array $row): array {
+                $code = self::type_of($row) === 'broadcast' ? self::sanitize_code($row['paging_action_cancel_extension'] ?? '') : '';
+                if ($code === '' || !is_uuid($row['paging_action_uuid'] ?? '')) {
+                        return [];
+                }
+                $sql = "select paging_action_name from v_paging_actions ";
+                $sql .= "where domain_uuid = :domain_uuid ";
+                $sql .= "and paging_action_type <> 'page' ";
+                $sql .= "and paging_action_cancel_extension = :code ";
+                $sql .= "and paging_action_enabled = 'true' ";
+                $sql .= "and paging_action_uuid <> :except_uuid ";
+                $sql .= "order by paging_action_name asc ";
+                $parameters['domain_uuid'] = $row['domain_uuid'];
+                $parameters['code'] = $code;
+                $parameters['except_uuid'] = $row['paging_action_uuid'];
+                $rows = $this->database->select($sql, $parameters, 'all');
+                return is_array($rows) ? array_column($rows, 'paging_action_name') : [];
         }
 
         //------------------------------------------------------------------
@@ -571,11 +753,12 @@ class paging_actions {
                 if (empty($rows)) { return; }
 
                 $dialplan_uuids = [];
+                $domains = [];
                 foreach ($rows as $x => $row) {
                         $this->cancel_row($row);
                         $array['paging_actions'][$x]['paging_action_uuid'] = $row['paging_action_uuid'];
                         $dialplan_uuids[] = $row['dialplan_uuid'];
-                        $dialplan_uuids[] = $row['cancel_dialplan_uuid'];
+                        $domains[$row['domain_uuid']] = $row['domain_name'];
                 }
                 $p = permissions::new();
                 $p->add('paging_action_delete', 'temp');
@@ -584,8 +767,11 @@ class paging_actions {
                 unset($array);
 
                 $this->delete_dialplans($dialplan_uuids);
-                foreach (array_unique(array_column($rows, 'domain_name')) as $domain_name) {
-                        $this->clear_cache($domain_name);
+                //a cancel code may be shared with actions that stay: rewrite the cancel dialplans of each domain
+                foreach ($domains as $domain_uuid => $domain_name) {
+                        $settings = new settings(['database' => $this->database, 'domain_uuid' => $domain_uuid]);
+                        $obj = new paging_actions(['database' => $this->database, 'settings' => $settings]);
+                        $obj->sync_cancel($domain_uuid, $domain_name);
                 }
                 message::add($text['message-delete']);
         }
@@ -600,6 +786,7 @@ class paging_actions {
                 $this->validate_token($text);
 
                 $rows = $this->rows($records, permission_exists('paging_action_all'));
+                $toggled = 0;
                 foreach ($rows as $row) {
                         $domain_name = $row['domain_name'];
                         unset($row['domain_name']);
@@ -607,11 +794,20 @@ class paging_actions {
                         if ($row['paging_action_enabled'] === 'false') {
                                 $this->cancel_row($row + ['domain_name' => $domain_name]);
                         }
+                        else {
+                                //a copy keeps the codes of the original: it cannot be enabled until it has its own
+                                $clashes = $this->clashes($row);
+                                if (!empty($clashes)) {
+                                        message::add(escape($row['paging_action_name']).": ".$text['message-not_enabled']." ".escape(implode(', ', $clashes)), 'negative', 10000);
+                                        continue;
+                                }
+                        }
                         $settings = new settings(['database' => $this->database, 'domain_uuid' => $row['domain_uuid']]);
                         $obj = new paging_actions(['database' => $this->database, 'settings' => $settings]);
                         $obj->save($row, $domain_name);
+                        $toggled++;
                 }
-                if (!empty($rows)) {
+                if ($toggled > 0) {
                         message::add($text['message-toggle']);
                 }
         }
@@ -656,12 +852,20 @@ class paging_actions {
                 if (!is_array($rows)) {
                         return 0;
                 }
+                $domains = [];
                 foreach ($rows as $row) {
                         $domain_name = $row['domain_name'];
                         unset($row['domain_name']);
                         $settings = new settings(['database' => $this->database, 'domain_uuid' => $row['domain_uuid']]);
                         $obj = new paging_actions(['database' => $this->database, 'settings' => $settings]);
-                        $obj->save($row, $domain_name);
+                        $obj->save($row, $domain_name, false);
+                        $domains[$row['domain_uuid']] = $domain_name;
+                }
+                //the cancel dialplans, once per domain
+                foreach ($domains as $domain_uuid => $domain_name) {
+                        $settings = new settings(['database' => $this->database, 'domain_uuid' => $domain_uuid]);
+                        $obj = new paging_actions(['database' => $this->database, 'settings' => $settings]);
+                        $obj->sync_cancel($domain_uuid, $domain_name);
                 }
                 return count($rows);
         }

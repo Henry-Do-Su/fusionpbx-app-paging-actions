@@ -86,20 +86,28 @@ Open Applications > Paging Actions and add an action.
 | Field | What it does |
 | --- | --- |
 | Type | Live page: the caller speaks, and it ends when they hang up. Recorded announcement: a recording plays and carries on without the caller. |
-| Start code / Cancel code | Digits, `*` and `#`. The cancel code applies to recorded announcements only. |
+| Start code / Cancel code | Digits, `*` and `#`. The cancel code applies to recorded announcements only. Several recorded announcements in a domain may use the same cancel code (see below). |
 | Phones | A ticked list of extensions, plus a box for ranges such as `2000-2049`. Or "Every registered extension", resolved at the moment the code is dialled. |
 | Recording | From the tenant's Recordings. Superadmins can give a file path instead, so one file can serve many tenants. Paths cannot contain spaces. |
 | Loops | Times the recording plays. 0 means until cancelled. |
 | Time limit | Hard stop in seconds. Defaults to an hour; 0 for no limit. |
 | Call back | Keep re-calling phones that hang up, were busy or were unreachable, every 15 seconds. |
 | Skip busy phones | Leave phones that are on a call alone. |
-| PIN | If set, asked for on both the start and the cancel code. A wrong entry is announced and the caller is asked again, three attempts in all, then the call is ended. |
+| PIN | If set, asked for on both the start and the cancel code. A wrong entry is announced and the caller is asked again, three attempts in all, then the call is ended. On a shared cancel code, the PIN of any action behind it is accepted. |
 
 What the person dialling hears: two short beeps mean the action was accepted, then the announcement itself (they are listening in, muted, and can hang up without affecting it). Three short beeps after the cancel code mean it was stopped. A slow two-tone signal means it could not start, there was nothing to cancel, or (for a live page) someone else is already paging. A wrong PIN is answered with the voicemail "login incorrect" prompt and another try.
 
 Keypad controls are switched off for everyone in the page, so a paged phone cannot unmute itself or change anything by pressing keys.
 
 The list page shows what each action is doing right now, for example "Active 14 / 20 phones 10:02:31". Users with the `paging_action_control` permission get a Start or Stop button on each row (Start for an idle recorded announcement, Stop for anything that is running), and the same two buttons at the top of the page for several ticked rows at once. A live page can only be started from a phone.
+
+### Sharing a cancel code
+
+Several recorded announcements in one domain can have the same cancel code, for example a full lockdown on `*90`, a partial lockdown on `*92` and an all-clear message on `*93`, all stopped by `*66`. Dialling the code stops whichever of them are running: three beeps if at least one was, the error signal if none were. The Stop button in the list still stops one action at a time.
+
+- There is one dialplan per cancel code, named `Paging actions cancel` when it is shared. It is rewritten whenever an action behind it is saved, enabled, disabled or deleted, and removed with the last one.
+- A start code can never be shared, and a cancel code can never be the start code of another action. These checks apply between enabled actions and run whenever an action is enabled, from the edit page or the Toggle button. A copy keeps the codes of the original and is created disabled: give it its own start code before enabling it.
+- If the actions behind a shared cancel code have PINs, any one of those PINs stops them all. If only some have a PIN, the cancel code still asks for one.
 
 **Do not copy the generated dialplans into another domain by hand.** Each dialplan carries its action's ID, so two domains would share one lock and one hang-up tag, and a cancel in one would drop the other's phones. Create the action in each domain through the GUI.
 
@@ -143,9 +151,9 @@ The tests exist so the engine can be changed without a PBX and real phones. They
 | --- | --- |
 | `tests/run.sh` | One command to run before committing: lints every PHP and Lua file, then runs both test suites. |
 | `tests/lua/fake_switch.lua` | A small in-memory stand-in for FreeSWITCH. It implements only the API commands the engine sends (hash, originate, conference play / play_status / hup, hupall, uuid_exists, show registrations / channels) on a virtual clock, with several engine calls running side by side. An hour-long announcement with a cancel arriving from a second "thread" runs in milliseconds. |
-| `tests/lua/test_engine.lua` | 230 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery. |
-| `tests/lua/test_index.lua` | 88 checks that run the real `index.lua` with a mocked caller: PIN handling, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
-| `tests/fixtures/dialplan_start.xml`, `dialplan_cancel.xml` | Dialplan XML captured from a real FusionPBX after saving an action. A test feeds them to the engine. |
+| `tests/lua/test_engine.lua` | 278 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery, a cancel code shared by several actions. |
+| `tests/lua/test_index.lua` | 112 checks that run the real `index.lua` with a mocked caller: PIN handling, shared cancel codes, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
+| `tests/fixtures/dialplan_start.xml`, `dialplan_cancel.xml`, `dialplan_cancel_shared.xml` | Dialplan XML captured from a real FusionPBX after saving an action. A test feeds them to the engine. |
 | `tests/fixtures/dialplan_start_pin.xml` | The same, for an action with a PIN. A test checks the PIN is set last, with the application log off around it. |
 | `tests/fixtures/gui_start_payload.txt` | The command payload the GUI Start button sent on a real FusionPBX. A test decodes it and runs it. |
 

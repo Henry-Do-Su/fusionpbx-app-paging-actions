@@ -648,5 +648,99 @@ test("payload sent by the GUI Start button runs end to end", function()
 end)
 
 ------------------------------------------------------------------------
+-- a cancel code shared by several actions
+------------------------------------------------------------------------
+
+local UUID2 = "0b6f4c1e-52a7-4f0e-9d3b-7a1c2e4f6a80"
+local UUID3 = "7c2d9e10-3b4a-4c5d-8e6f-112233445566"
+
+test("normalize: the list of actions behind a shared cancel code", function()
+        local function cancel_cfg(raw)
+                raw.mode = "cancel"; raw.domain_name = DOMAIN
+                return engine.normalize(function(k) return raw[k] end)
+        end
+        local cfg = cancel_cfg({ uuid = UUID, uuids = UUID .. ", " .. UUID2:upper() .. ",not-a-uuid,," .. UUID2 .. "," .. UUID3 })
+        eq(#cfg.uuids, 3, "duplicates and rubbish dropped"); eq(cfg.uuids[1], UUID); eq(cfg.uuids[2], UUID2); eq(cfg.uuids[3], UUID3)
+
+        cfg = cancel_cfg({ uuid = UUID })
+        eq(#cfg.uuids, 1, "a cancel code for one action"); eq(cfg.uuids[1], UUID)
+
+        cfg = cancel_cfg({ uuids = UUID2 .. "," .. UUID3 })
+        eq(cfg.uuid, UUID2, "the first listed action stands in when no single uuid is given")
+
+        local none, err = cancel_cfg({ uuids = "x,y" })
+        eq(none, nil, "nothing valid is refused"); check(err ~= nil)
+
+        local many = {}
+        for i = 1, engine.MAX_CANCEL_UUIDS + 20 do many[#many + 1] = string.format("00000000-0000-4000-8000-%012d", i) end
+        cfg = cancel_cfg({ uuids = table.concat(many, ",") })
+        eq(#cfg.uuids, engine.MAX_CANCEL_UUIDS, "capped")
+
+        -- a start never carries a list: it cannot be made to act on other actions
+        local start = config({ uuids = UUID2 .. "," .. UUID3 })
+        eq(#start.uuids, 1); eq(start.uuids[1], UUID)
+        check(not engine.payload_from(start):find("uuids"), "the list is not passed to the controller")
+end)
+
+test("shared cancel dialplan written by the GUI is understood by the engine", function()
+        local xml = read("dialplan_cancel_shared.xml")
+        check(xml:find('expression="^\\*66$"', 1, true), "cancel code is anchored and escaped")
+        local vars = channel_variables(xml)
+        local known = {}
+        for _, k in ipairs(engine.KEYS) do known["pa_" .. k] = true end
+        for k in pairs(vars) do check(known[k] or k == "disable_app_log", "unknown dialplan variable " .. k) end
+        local cfg, err = engine.normalize(function(k) return vars["pa_" .. k] end)
+        check(cfg ~= nil, err)
+        eq(cfg.mode, "cancel"); eq(#cfg.uuids, 2, "both actions named"); eq(cfg.uuids[1], cfg.uuid)
+        eq(cfg.pin, "2468")
+        local lua_at, pin_at = xml:find('application="lua"', 1, true), xml:find('pa_pin=', 1, true)
+        check(pin_at and lua_at and pin_at < lua_at and xml:find('disable_app_log=true', 1, true) < pin_at, "PIN set last, application log off around it")
+end)
+
+test("shared cancel code: stops every running action it names, and only those", function()
+        local f = fake()
+        local a = config()
+        local b = config({ uuid = UUID2, destinations = "1004,1005" })
+        local other = config({ uuid = UUID3, destinations = "1006" }) --not behind this cancel code
+        local run_a = f:spawn(function(env) return engine.run(env, a) end)
+        local run_b = f:spawn(function(env) return engine.run(env, b) end)
+        local run_other = f:spawn(function(env) return engine.run(env, other) end)
+
+        local shared = engine.normalize(function(k)
+                return ({ uuid = UUID, uuids = UUID .. "," .. UUID2, mode = "cancel", domain_name = DOMAIN })[k]
+        end)
+        local result, running, named
+        f:spawn(function(env) result, running, named = engine.cancel_all(env, shared) end, 60)
+        local other_members
+        f:at(90, function() other_members = f:member_count("pa-" .. UUID3 .. "@" .. DOMAIN) end)
+        f:spawn(function(env) return engine.cancel(env, other) end, 120)
+        check(f:run(300), "finished")
+
+        eq(result, "cancelled"); eq(running, 2); eq(named, 2)
+        eq(run_a.result, "cancelled"); eq(run_b.result, "cancelled")
+        eq(f:count_tagged(UUID), 0); eq(f:count_tagged(UUID2), 0)
+        eq(f.hash["paging_actions_" .. UUID], nil); eq(f.hash["paging_actions_" .. UUID2], nil)
+        eq(other_members, 1, "an action with a different cancel code carried on")
+        eq(run_other.result, "cancelled")
+        check(not f.hupall_everything, "hupall never ran without a tag")
+end)
+
+test("shared cancel code: one of two running, then none", function()
+        local f = fake()
+        local b = config({ uuid = UUID2, destinations = "1004,1005" })
+        local run_b = f:spawn(function(env) return engine.run(env, b) end)
+        local shared = engine.normalize(function(k)
+                return ({ uuid = UUID, uuids = UUID .. "," .. UUID2, mode = "cancel", domain_name = DOMAIN })[k]
+        end)
+        local first, second = {}, {}
+        f:spawn(function(env) first.result, first.running, first.named = engine.cancel_all(env, shared) end, 40)
+        f:spawn(function(env) second.result, second.running, second.named = engine.cancel_all(env, shared) end, 100)
+        check(f:run(200), "finished")
+        eq(first.result, "cancelled"); eq(first.running, 1); eq(first.named, 2)
+        eq(run_b.result, "cancelled")
+        eq(second.result, "idle", "nothing left to stop"); eq(second.running, 0)
+end)
+
+------------------------------------------------------------------------
 print(string.format("%d checks passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -184,8 +184,10 @@
 
                 --cancel code
                 if cfg.mode == "cancel" then
-                        local result = engine.cancel(env, cfg)
-                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": " .. result)
+                        --one cancel code can be shared by several actions: stop whichever are running
+                        local result, running, named = engine.cancel_all(env, cfg)
+                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": " .. result
+                                .. " (" .. running .. " of " .. named .. " running)")
                         finish((result == "cancelled") and TONE_CANCELLED or TONE_ERROR)
                         return
                 end

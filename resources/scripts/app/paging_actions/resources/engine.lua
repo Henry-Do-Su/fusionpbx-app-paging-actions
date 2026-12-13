@@ -196,8 +196,12 @@ M.KEYS = {
         "persistent", "skip_busy", "cid_name", "cid_number", "pin", "profile",
         "start_delay", "retry_interval", "originate_timeout", "originate_rate",
         "auto_answer", "alert_info", "initiator", "anchor_uuid",
-        "rtp_secure_media", "source",
+        "rtp_secure_media", "source", "uuids",
 }
+
+-- how many actions one cancel code can stop (several recorded announcements
+-- in a domain may share a cancel code)
+M.MAX_CANCEL_UUIDS = 50
 
 -- Build a validated config from a getter (getter(key) -> string or nil).
 -- Returns cfg, nil on success or nil, "reason" on failure.
@@ -210,6 +214,23 @@ function M.normalize(getter)
 
         local cfg = {}
         cfg.uuid = (raw.uuid or ""):lower()
+
+        -- a shared cancel code names every action it stops in "uuids"; anything
+        -- that is not a uuid is dropped, so each entry is safe to act on
+        cfg.uuids = {}
+        local seen = {}
+        local function add_uuid(u)
+                u = trim(u):lower()
+                if M.is_uuid(u) and not seen[u] and #cfg.uuids < M.MAX_CANCEL_UUIDS then
+                        seen[u] = true
+                        cfg.uuids[#cfg.uuids + 1] = u
+                end
+        end
+        add_uuid(cfg.uuid)
+        if raw.mode == "cancel" then
+                for u in (raw.uuids or ""):gmatch("[^,]+") do add_uuid(u) end
+                if not M.is_uuid(cfg.uuid) and cfg.uuids[1] then cfg.uuid = cfg.uuids[1] end
+        end
         if not M.is_uuid(cfg.uuid) then return nil, "missing or invalid action uuid" end
 
         cfg.domain_name = raw.domain_name or ""
@@ -281,7 +302,7 @@ function M.payload_from(cfg, extra)
         for _, k in ipairs(M.KEYS) do
                 local v = cfg[k]
                 if type(v) == "boolean" then v = v and "true" or "false" end
-                if k ~= "pin" and k ~= "mode" then t[k] = v end
+                if k ~= "pin" and k ~= "mode" and k ~= "uuids" then t[k] = v end
         end
         for k, v in pairs(extra or {}) do t[k] = v end
         return M.encode_payload(t)
@@ -494,10 +515,9 @@ end
 -- cancel
 ------------------------------------------------------------------------
 
--- Returns "cancelled" when something was running, "idle" when nothing was.
--- Safe to call at any time and from anywhere (dial code, GUI, hangup hook).
-function M.cancel(env, cfg)
-        local store = Store.new(env)
+-- First half of a cancel: tell the running controller to stop (when there is
+-- one) and hang up every phone at once. Returns the state the action was in.
+local function request_cancel(env, store, cfg)
         local state, lock = M.status(env, store, cfg.uuid)
 
         if state == "active" then
@@ -507,7 +527,12 @@ function M.cancel(env, cfg)
 
         -- silence first, bookkeeping second
         M.hangup_everything(env, cfg)
+        return state
+end
 
+-- Second half: wait for the controller to let go of its lock, and clear the
+-- state by hand when it does not.
+local function finish_cancel(env, store, cfg, state)
         if state == "idle" then
                 return "idle"
         end
@@ -515,11 +540,15 @@ function M.cancel(env, cfg)
         if state == "active" or state == "stopping" then
                 -- give the controller a moment to acknowledge and release the lock itself
                 for _ = 1, 16 do
-                        env.sleep(250)
                         if M.status(env, store, cfg.uuid) == "idle" then
                                 env.log("NOTICE", "[" .. cfg.uuid .. "] cancelled")
                                 return "cancelled"
                         end
+                        env.sleep(250)
+                end
+                if M.status(env, store, cfg.uuid) == "idle" then
+                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancelled")
+                        return "cancelled"
                 end
                 env.log("WARNING", "[" .. cfg.uuid .. "] controller did not acknowledge the cancel; forcing")
                 M.hangup_everything(env, cfg)
@@ -530,6 +559,36 @@ function M.cancel(env, cfg)
         if state == "stale" then store:del(cfg.uuid .. ".cancel") end
         env.log("NOTICE", "[" .. cfg.uuid .. "] cancelled (lock cleared)")
         return "cancelled"
+end
+
+-- Returns "cancelled" when something was running, "idle" when nothing was.
+-- Safe to call at any time and from anywhere (dial code, GUI, hangup hook).
+function M.cancel(env, cfg)
+        local store = Store.new(env)
+        return finish_cancel(env, store, cfg, request_cancel(env, store, cfg))
+end
+
+-- A cancel code shared by several actions: stop every one of them that is
+-- running. All of them are silenced before any of them is waited for.
+-- Returns "cancelled" (at least one was running) or "idle", then how many
+-- were running and how many were named.
+function M.cancel_all(env, cfg)
+        local store = Store.new(env)
+        local uuids = (cfg.uuids and #cfg.uuids > 0) and cfg.uuids or { cfg.uuid }
+
+        local targets = {}
+        for _, uuid in ipairs(uuids) do
+                if M.is_uuid(uuid) then
+                        local one = { uuid = uuid, domain_name = cfg.domain_name }
+                        targets[#targets + 1] = { cfg = one, state = request_cancel(env, store, one) }
+                end
+        end
+
+        local running = 0
+        for _, t in ipairs(targets) do
+                if finish_cancel(env, store, t.cfg, t.state) == "cancelled" then running = running + 1 end
+        end
+        return (running > 0) and "cancelled" or "idle", running, #targets
 end
 
 ------------------------------------------------------------------------
