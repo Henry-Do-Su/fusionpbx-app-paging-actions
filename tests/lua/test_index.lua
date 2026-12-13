@@ -428,18 +428,115 @@ test("a shared cancel code works when only the second action is running", functi
         check(w.said("idle %(0 of 3 running%)"))
 end)
 
-test("a shared cancel code with a PIN: any of the PINs stops them, a wrong one does not", function()
+-- Lockdown (UUID) has PIN 1111, Partial lockdown (UUID2) has none, both cancelled by the same code
+local BEEPS3 = "640%);%%%(200,100,640%);%%%(200,100,640%)$"
+local function mixed_cancel(overrides)
+        local v = { pa_uuid = UUID, pa_uuids = UUID .. "," .. UUID2, pa_pins = UUID .. ":1111", pa_mode = "cancel", pa_type = "broadcast", pa_name = "Paging actions" }
+        for k, val in pairs(overrides or {}) do v[k] = val end
+        return v
+end
+local function start_locked(w, at)
+        return w.dial("1001", start_vars({ pa_pin = "1111", pa_destinations = "1002,1003" }), at or 0, { digits = "1111", hangup_after = 5 })
+end
+local function start_open(w, at)
+        return w.dial("1004", start_vars({ pa_uuid = UUID2, pa_name = "Partial lockdown", pa_destinations = "1005,1006" }), at or 0, { hangup_after = 5 })
+end
+
+test("shared cancel code: an action without a PIN is stopped without asking for one", function()
+        local w = world()
+        local f = w.fake
+        start_open(w)
+        local canceller = w.dial("1007", mixed_cancel(), 40)
+        check(f:run(300), "finished")
+        eq(canceller.prompts or 0, 0, "no PIN prompt")
+        check(executed(canceller, BEEPS3), "three beeps")
+        eq(f:count_tagged(UUID2), 0); eq(f.conferences[CONF2], nil)
+        eq(canceller.channel_vars.pa_pins, nil, "PINs removed from the channel")
+end)
+
+test("shared cancel code: the action with a PIN still needs its PIN", function()
+        local w = world()
+        local f = w.fake
+        start_locked(w)
+        local bad = w.dial("1007", mixed_cancel(), 40, { digits = "9999" })
+        local still
+        f:at(80, function() still = f:member_count(CONF) end)
+        local good = w.dial("1007", mixed_cancel(), 90, { digits = { "5", "1111" } })
+        check(f:run(400), "finished")
+        eq(bad.prompts, 3, "asked three times"); check(executed(bad, "voicemail_fail_auth"), "wrong PIN refused")
+        check(not executed(bad, BEEPS3), "no beeps for a refused cancel")
+        check(still ~= nil and still >= 2, "still running after the wrong PIN")
+        eq(good.prompts, 2); check(executed(good, BEEPS3), "right PIN on the second try stops it")
+        eq(f:count_tagged(UUID), 0); eq(f.conferences[CONF], nil)
+        eq(good.channel_vars.pa_pins, nil, "PINs removed from the channel")
+end)
+
+test("shared cancel code, both running: the open one stops at once, the PIN stops the other", function()
+        local w = world()
+        local f = w.fake
+        start_locked(w); start_open(w, 2)
+        local open_gone_during_prompt
+        local canceller = w.dial("1007", mixed_cancel(), 40, { digits = "1111" })
+        check(f:run(400), "finished")
+        eq(canceller.prompts, 1); check(executed(canceller, BEEPS3), "three beeps")
+        check(w.said("cancelled %(2 of 2 running%)"))
+        eq(f:count_tagged(UUID), 0); eq(f:count_tagged(UUID2), 0)
+        eq(f.conferences[CONF], nil); eq(f.conferences[CONF2], nil)
+end)
+
+test("shared cancel code, both running, wrong PIN: only the open one stops", function()
+        local w = world()
+        local f = w.fake
+        start_locked(w); start_open(w, 2)
+        local canceller = w.dial("1007", mixed_cancel(), 40, { digits = "0000" })
+        local locked_members, open_members
+        f:at(120, function() locked_members = f:member_count(CONF); open_members = f:member_count(CONF2) end)
+        w.dial("1007", mixed_cancel(), 130, { digits = "1111" })
+        check(f:run(400), "finished")
+        check(locked_members ~= nil and locked_members >= 2, "the PIN protected action carried on")
+        eq(open_members or 0, 0, "the action without a PIN was stopped")
+        check(executed(canceller, "voicemail_fail_auth"), "caller told the PIN failed")
+        check(executed(canceller, BEEPS3), "and hears three beeps, because something was stopped")
+end)
+
+test("shared cancel code: a PIN stops only the actions it belongs to", function()
+        local w = world()
+        local f = w.fake
+        start_locked(w)
+        w.dial("1004", start_vars({ pa_uuid = UUID2, pa_pin = "2222", pa_destinations = "1005,1006" }), 2, { digits = "2222", hangup_after = 5 })
+        local vars = mixed_cancel({ pa_pins = UUID .. ":1111;" .. UUID2 .. ":2222,3333" })
+        local first = w.dial("1007", vars, 40, { digits = "3333" })
+        local a_members, b_members
+        f:at(80, function() a_members = f:member_count(CONF); b_members = f:member_count(CONF2) end)
+        local second = w.dial("1007", vars, 90, { digits = "1111" })
+        check(f:run(400), "finished")
+        check(executed(first, BEEPS3)); eq(b_members or 0, 0, "3333 stopped the second action")
+        check(a_members ~= nil and a_members >= 2, "and left the first one playing")
+        check(executed(second, BEEPS3)); eq(f:count_tagged(UUID), 0)
+end)
+
+test("a cancel code with a PIN and nothing running: error tone, no PIN prompt", function()
+        local w = world()
+        local one = w.dial("1003", { pa_uuid = UUID, pa_mode = "cancel", pa_pin = "4321" }, 0, { digits = "4321" })
+        local shared = w.dial("1007", mixed_cancel(), 20, { digits = "1111" })
+        check(w.fake:run(100), "finished")
+        eq(one.prompts or 0, 0); check(executed(one, "480,620"), "error tone")
+        eq(shared.prompts or 0, 0); check(executed(shared, "480,620"), "error tone on the shared code too")
+        eq(one.channel_vars.pa_pin, nil); eq(shared.channel_vars.pa_pins, nil)
+end)
+
+test("a shared cancel dialplan in the previous format (one PIN list for all) still works", function()
         local w = world()
         local f = w.fake
         w.dial("1001", start_vars({ pa_destinations = "1002,1003" }), 0, { hangup_after = 5 })
         local bad = w.dial("1007", shared_cancel({ pa_pin = "1111,2222" }), 20, { digits = "9999" })
         local still
-        f:at(50, function() still = f:member_count(CONF) end)
-        local good = w.dial("1007", shared_cancel({ pa_pin = "1111,2222" }), 60, { digits = "2222" })
+        f:at(60, function() still = f:member_count(CONF) end)
+        local good = w.dial("1007", shared_cancel({ pa_pin = "1111,2222" }), 70, { digits = "2222" })
         check(f:run(300), "finished")
         check(executed(bad, "voicemail_fail_auth"), "wrong PIN refused")
         check(still ~= nil and still >= 2, "still running after the wrong PIN")
-        check(executed(good, "640%);%%%(200,100,640%);%%%(200,100,640%)$"), "second PIN accepted")
+        check(executed(good, BEEPS3), "second PIN accepted")
         eq(good.channel_vars.pa_pin, nil, "PIN removed from the channel")
         eq(f:count_tagged(UUID), 0)
 end)

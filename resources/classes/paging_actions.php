@@ -183,6 +183,16 @@ class paging_actions {
                         $uuids = array_values(array_filter((array) ($row['cancel_uuids'] ?? []), 'is_uuid'));
                         if (count($uuids) > 1) {
                                 $variables['uuids'] = implode(',', $uuids);
+                                //each action keeps its own PIN: "uuid:pin,pin;uuid:pin", only for those that have one
+                                $pins = [];
+                                foreach ((array) ($row['cancel_pins'] ?? []) as $uuid => $pin) {
+                                        $pin = self::sanitize_pin($pin);
+                                        if (is_uuid($uuid) && $pin !== '') {
+                                                $pins[] = $uuid.':'.$pin;
+                                        }
+                                }
+                                $variables['pin'] = '';
+                                $variables['pins'] = implode(';', $pins);
                         }
                         return $variables;
                 }
@@ -221,18 +231,20 @@ class paging_actions {
 
                 $xml = "<extension name=\"".xml::sanitize($name)."\" continue=\"false\" uuid=\"".xml::sanitize($dialplan_uuid)."\">\n";
                 $xml .= "       <condition field=\"destination_number\" expression=\"".xml::sanitize(self::code_expression($code))."\">\n";
-                $pin = '';
+                $secrets = [];
                 foreach ($this->variables($row, $domain_name, $mode) as $key => $value) {
                         if ($value === '' || $value === null) { continue; }
-                        if ($key === 'pin') { $pin = $value; continue; }
+                        if ($key === 'pin' || $key === 'pins') { $secrets[$key] = $value; continue; }
                         $xml .= "               <action application=\"set\" data=\"pa_".$key."=".xml::sanitize($value)."\"/>\n";
                 }
-                if ($pin !== '') {
-                        //the PIN is set last, with the application log switched off around it, and the
-                        //Lua script removes the variable as soon as it has read it: this keeps the PIN
+                if (!empty($secrets)) {
+                        //PINs are set last, with the application log switched off around them, and the
+                        //Lua script removes the variables as soon as it has read them: this keeps PINs
                         //out of the call detail record of whoever dials the code
                         $xml .= "               <action application=\"set\" data=\"disable_app_log=true\"/>\n";
-                        $xml .= "               <action application=\"set\" data=\"pa_pin=".xml::sanitize($pin)."\"/>\n";
+                        foreach ($secrets as $key => $value) {
+                                $xml .= "               <action application=\"set\" data=\"pa_".$key."=".xml::sanitize($value)."\"/>\n";
+                        }
                         $xml .= "               <action application=\"set\" data=\"disable_app_log=false\"/>\n";
                 }
                 $xml .= "               <action application=\"lua\" data=\"".self::SCRIPT."\"/>\n";
@@ -348,8 +360,9 @@ class paging_actions {
          * to any more (a cancel code that was changed or removed, a deleted action).
          *
          * A disabled action is left out of the list; the dialplan is disabled when
-         * every action behind the code is disabled. When the actions have PINs, any
-         * one of those PINs is accepted.
+         * every action behind the code is disabled. Each action keeps its own PIN:
+         * an action without one is stopped without a prompt, and a PIN stops only
+         * the actions it belongs to.
          *
          * @return array paging_action_uuid => cancel dialplan uuid (or null)
          */
@@ -399,17 +412,19 @@ class paging_actions {
                         $enabled = array_values(array_filter($members, function ($member) { return self::is_true($member['paging_action_enabled']); }));
                         $listed = !empty($enabled) ? $enabled : $members;
                         $shared = count($listed) > 1;
+                        //each action keeps its own PIN on the cancel code
                         $pins = [];
                         foreach ($listed as $member) {
-                                $pins[] = $member['paging_action_pin_number'] ?? '';
+                                $pins[$member['paging_action_uuid']] = $member['paging_action_pin_number'] ?? '';
                         }
                         $cancel_row = [
                                 'paging_action_uuid' => $listed[0]['paging_action_uuid'],
                                 'paging_action_type' => 'broadcast',
                                 'paging_action_name' => $shared ? 'Paging actions' : ($listed[0]['paging_action_name'] ?? ''),
                                 'paging_action_cancel_extension' => $code,
-                                'paging_action_pin_number' => self::sanitize_pin(implode(',', $pins)),
+                                'paging_action_pin_number' => $shared ? '' : ($listed[0]['paging_action_pin_number'] ?? ''),
                                 'cancel_uuids' => array_column($listed, 'paging_action_uuid'),
+                                'cancel_pins' => $pins,
                         ];
                         $names = [];
                         foreach ($listed as $member) {

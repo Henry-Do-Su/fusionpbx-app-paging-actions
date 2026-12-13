@@ -196,7 +196,7 @@ M.KEYS = {
         "persistent", "skip_busy", "cid_name", "cid_number", "pin", "profile",
         "start_delay", "retry_interval", "originate_timeout", "originate_rate",
         "auto_answer", "alert_info", "initiator", "anchor_uuid",
-        "rtp_secure_media", "source", "uuids",
+        "rtp_secure_media", "source", "uuids", "pins",
 }
 
 -- how many actions one cancel code can stop (several recorded announcements
@@ -232,6 +232,22 @@ function M.normalize(getter)
                 if not M.is_uuid(cfg.uuid) and cfg.uuids[1] then cfg.uuid = cfg.uuids[1] end
         end
         if not M.is_uuid(cfg.uuid) then return nil, "missing or invalid action uuid" end
+
+        -- On a cancel code each action keeps its own PIN: pin_for[uuid] is the
+        -- comma separated list of PINs that may stop that action, "" for none.
+        -- A shared cancel code carries them as "uuid:pin,pin;uuid:pin"; a cancel
+        -- code for one action carries just "pin".
+        cfg.pin_for = {}
+        if raw.mode == "cancel" then
+                local single = (raw.pin or ""):gsub("[^%d,]", "")
+                local listed = raw.pins ~= nil and raw.pins ~= ""
+                for _, u in ipairs(cfg.uuids) do cfg.pin_for[u] = listed and "" or single end
+                for entry in (raw.pins or ""):gmatch("[^;]+") do
+                        local u, pins = entry:match("^%s*([%x%-]+)%s*:(.*)$")
+                        u = u and u:lower()
+                        if u and cfg.pin_for[u] ~= nil then cfg.pin_for[u] = (pins:gsub("[^%d,]", "")) end
+                end
+        end
 
         cfg.domain_name = raw.domain_name or ""
         if not M.is_safe_domain(cfg.domain_name) then return nil, "missing or invalid domain_name" end
@@ -302,7 +318,7 @@ function M.payload_from(cfg, extra)
         for _, k in ipairs(M.KEYS) do
                 local v = cfg[k]
                 if type(v) == "boolean" then v = v and "true" or "false" end
-                if k ~= "pin" and k ~= "mode" and k ~= "uuids" then t[k] = v end
+                if k ~= "pin" and k ~= "pins" and k ~= "mode" and k ~= "uuids" then t[k] = v end
         end
         for k, v in pairs(extra or {}) do t[k] = v end
         return M.encode_payload(t)
@@ -568,18 +584,15 @@ function M.cancel(env, cfg)
         return finish_cancel(env, store, cfg, request_cancel(env, store, cfg))
 end
 
--- A cancel code shared by several actions: stop every one of them that is
--- running. All of them are silenced before any of them is waited for.
--- Returns "cancelled" (at least one was running) or "idle", then how many
--- were running and how many were named.
-function M.cancel_all(env, cfg)
+-- Stop several actions of one domain. All of them are silenced before any of
+-- them is waited for. Returns how many were running, and how many were named.
+function M.cancel_list(env, domain_name, uuids)
         local store = Store.new(env)
-        local uuids = (cfg.uuids and #cfg.uuids > 0) and cfg.uuids or { cfg.uuid }
 
         local targets = {}
-        for _, uuid in ipairs(uuids) do
+        for _, uuid in ipairs(uuids or {}) do
                 if M.is_uuid(uuid) then
-                        local one = { uuid = uuid, domain_name = cfg.domain_name }
+                        local one = { uuid = uuid, domain_name = domain_name }
                         targets[#targets + 1] = { cfg = one, state = request_cancel(env, store, one) }
                 end
         end
@@ -588,7 +601,49 @@ function M.cancel_all(env, cfg)
         for _, t in ipairs(targets) do
                 if finish_cancel(env, store, t.cfg, t.state) == "cancelled" then running = running + 1 end
         end
-        return (running > 0) and "cancelled" or "idle", running, #targets
+        return running, #targets
+end
+
+-- A cancel code shared by several actions: stop every one of them that is
+-- running, whatever their PINs (the caller has already been checked).
+-- Returns "cancelled" (at least one was running) or "idle", then how many
+-- were running and how many were named.
+function M.cancel_all(env, cfg)
+        local uuids = (cfg.uuids and #cfg.uuids > 0) and cfg.uuids or { cfg.uuid }
+        local running, named = M.cancel_list(env, cfg.domain_name, uuids)
+        return (running > 0) and "cancelled" or "idle", running, named
+end
+
+-- What a cancel code would stop right now: the actions behind it that are
+-- running, split into those anyone may stop and those that need a PIN.
+-- Returns open (list of uuids), locked (list of { uuid = , pins = }), named.
+function M.cancel_targets(env, cfg)
+        local store = Store.new(env)
+        local uuids = (cfg.uuids and #cfg.uuids > 0) and cfg.uuids or { cfg.uuid }
+        local open, locked = {}, {}
+        for _, uuid in ipairs(uuids) do
+                if M.status(env, store, uuid) ~= "idle" then
+                        local pins = (cfg.pin_for and cfg.pin_for[uuid]) or ""
+                        if pins == "" then
+                                open[#open + 1] = uuid
+                        else
+                                locked[#locked + 1] = { uuid = uuid, pins = pins }
+                        end
+                end
+        end
+        return open, locked, #uuids
+end
+
+-- The running, PIN protected actions that the digits entered may stop.
+function M.unlocked_by(locked, digits)
+        local uuids = {}
+        if digits == nil or digits == "" then return uuids end
+        for _, t in ipairs(locked or {}) do
+                for pin in t.pins:gmatch("[^,]+") do
+                        if pin == digits then uuids[#uuids + 1] = t.uuid break end
+                end
+        end
+        return uuids
 end
 
 ------------------------------------------------------------------------

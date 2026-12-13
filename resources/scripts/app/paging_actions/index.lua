@@ -123,20 +123,29 @@
 
         --ask for the PIN the way voicemail does: a wrong or empty entry is announced and
         --the caller is asked again, up to PIN_ATTEMPTS times
-        local function pin_ok(pins)
-                if pins == "" then return true end
+        --accept(digits) returns something true when the digits are good; that value is returned
+        local function ask_pin(accept)
                 session:sleep(500)
                 for attempt = 1, PIN_ATTEMPTS do
-                        if not session:ready() then return false end
+                        if not session:ready() then return nil end
                         local digits = session:playAndGetDigits(1, 20, 1, 3000, "#", "phrase:voicemail_enter_pass:#", "", "\\d+")
-                        for pin in pins:gmatch("[^,]+") do
-                                if digits == pin then return true end
-                        end
-                        if not session:ready() then return false end
+                        local ok = accept(digits)
+                        if ok then return ok end
+                        if not session:ready() then return nil end
                         env.log("WARNING", "PIN attempt " .. attempt .. " of " .. PIN_ATTEMPTS .. " failed")
                         session:streamFile("phrase:voicemail_fail_auth:#")
                 end
-                return false
+                return nil
+        end
+
+        local function pin_ok(pins)
+                if pins == "" then return true end
+                return ask_pin(function(digits)
+                        for pin in pins:gmatch("[^,]+") do
+                                if digits == pin then return true end
+                        end
+                        return false
+                end) == true
         end
 
         local function start_controller(cfg, store)
@@ -163,6 +172,7 @@
                 --the PIN has been read: remove it from the channel straight away, so it is not
                 --written into the call detail record of this call (an empty value deletes it)
                 if raw.pin and raw.pin ~= "" then session:setVariable("pa_pin", "") end
+                if raw.pins and raw.pins ~= "" then session:setVariable("pa_pins", "") end
                 raw.domain_name = session:getVariable("domain_name") or raw.domain_name
                 raw.domain_uuid = session:getVariable("domain_uuid") or raw.domain_uuid
                 raw.initiator = session:getVariable("sip_from_user")
@@ -173,22 +183,54 @@
                 local cfg, err = engine.normalize(function(k) return raw[k] end)
                 if not cfg then return fail(tostring(err)) end
 
+                --cancel code. It can be shared by several actions, and each action keeps its own
+                --PIN: what is running and has no PIN is stopped at once, and a PIN is only asked
+                --for when something that is running needs one
+                if cfg.mode == "cancel" then
+                        local open, locked, named = engine.cancel_targets(env, cfg)
+                        if #open == 0 and #locked == 0 then
+                                env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator
+                                        .. ": idle (0 of " .. named .. " running)")
+                                finish(TONE_ERROR)
+                                return
+                        end
+                        local stopped = 0
+                        if #open > 0 then
+                                stopped = engine.cancel_list(env, cfg.domain_name, open)
+                        end
+                        local refused = false
+                        if #locked > 0 then
+                                local unlocked = ask_pin(function(digits)
+                                        local uuids = engine.unlocked_by(locked, digits)
+                                        return #uuids > 0 and uuids or nil
+                                end)
+                                if unlocked then
+                                        stopped = stopped + engine.cancel_list(env, cfg.domain_name, unlocked)
+                                else
+                                        refused = true
+                                        env.log("WARNING", "[" .. cfg.uuid .. "] cancel refused for " .. cfg.initiator
+                                                .. ": no valid PIN after " .. PIN_ATTEMPTS .. " attempts")
+                                end
+                        end
+                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": "
+                                .. ((stopped > 0) and "cancelled" or "idle") .. " (" .. stopped .. " of " .. named .. " running)")
+                        if stopped > 0 then
+                                finish(TONE_CANCELLED)
+                        elseif refused then
+                                if session:ready() then session:hangup("NORMAL_CLEARING") end
+                        else
+                                finish(TONE_ERROR)
+                        end
+                        return
+                end
+
+                --start code
                 if not pin_ok(cfg.pin) then
                         if session:ready() then
                                 env.log("WARNING", "[" .. cfg.uuid .. "] " .. cfg.mode .. " refused for " .. cfg.initiator
                                         .. ": no valid PIN after " .. PIN_ATTEMPTS .. " attempts")
                                 session:hangup("NORMAL_CLEARING")
                         end
-                        return
-                end
-
-                --cancel code
-                if cfg.mode == "cancel" then
-                        --one cancel code can be shared by several actions: stop whichever are running
-                        local result, running, named = engine.cancel_all(env, cfg)
-                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": " .. result
-                                .. " (" .. running .. " of " .. named .. " running)")
-                        finish((result == "cancelled") and TONE_CANCELLED or TONE_ERROR)
                         return
                 end
 

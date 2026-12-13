@@ -682,6 +682,51 @@ test("normalize: the list of actions behind a shared cancel code", function()
         check(not engine.payload_from(start):find("uuids"), "the list is not passed to the controller")
 end)
 
+test("normalize: each action keeps its own PIN on a cancel code", function()
+        local function cancel_cfg(raw)
+                raw.mode = "cancel"; raw.domain_name = DOMAIN
+                return engine.normalize(function(k) return raw[k] end)
+        end
+        -- one action behind the code: its PIN list
+        local cfg = cancel_cfg({ uuid = UUID, pin = "4321, 9999" })
+        eq(cfg.pin_for[UUID], "4321,9999")
+        cfg = cancel_cfg({ uuid = UUID })
+        eq(cfg.pin_for[UUID], "", "no PIN")
+
+        -- shared: only the actions named in pins have one
+        cfg = cancel_cfg({ uuid = UUID, uuids = UUID .. "," .. UUID2 .. "," .. UUID3,
+                pins = UUID:upper() .. ":1111;" .. UUID3 .. ":2222,3333;not-a-uuid:9;00000000-0000-4000-8000-000000000009:7" })
+        eq(cfg.pin_for[UUID], "1111"); eq(cfg.pin_for[UUID2], "", "an action left out of pins has none"); eq(cfg.pin_for[UUID3], "2222,3333")
+        eq(cfg.pin_for["00000000-0000-4000-8000-000000000009"], nil, "a PIN for an action that is not behind the code is ignored")
+        check(not engine.payload_from(cfg):find("pin"), "no PIN in a payload")
+
+        -- the previous shared format: one list that applies to every action
+        cfg = cancel_cfg({ uuid = UUID, uuids = UUID .. "," .. UUID2, pin = "1111,2222" })
+        eq(cfg.pin_for[UUID], "1111,2222"); eq(cfg.pin_for[UUID2], "1111,2222")
+
+        -- unlocked_by
+        local locked = { { uuid = UUID, pins = "1111" }, { uuid = UUID3, pins = "2222,1111" }, { uuid = UUID2, pins = "5" } }
+        eq(table.concat(engine.unlocked_by(locked, "1111"), ","), UUID .. "," .. UUID3)
+        eq(#engine.unlocked_by(locked, "11"), 0, "whole PINs only"); eq(#engine.unlocked_by(locked, ""), 0); eq(#engine.unlocked_by(locked, nil), 0)
+end)
+
+test("cancel_targets: only what is running, split by whether it needs a PIN", function()
+        local f = fake()
+        local a = config()
+        local b = config({ uuid = UUID2, destinations = "1004,1005" })
+        f:spawn(function(env) return engine.run(env, a) end)
+        f:spawn(function(env) return engine.run(env, b) end)
+        local shared = engine.normalize(function(k)
+                return ({ uuid = UUID, uuids = UUID .. "," .. UUID2 .. "," .. UUID3, pins = UUID .. ":1111;" .. UUID3 .. ":2222", mode = "cancel", domain_name = DOMAIN })[k]
+        end)
+        local open, locked, named
+        f:spawn(function(env) open, locked, named = engine.cancel_targets(env, shared) end, 30)
+        f:spawn(function(env) return engine.cancel_list(env, DOMAIN, { UUID, UUID2 }) end, 40)
+        check(f:run(200), "finished")
+        eq(named, 3); eq(#open, 1); eq(open[1], UUID2, "running, no PIN")
+        eq(#locked, 1); eq(locked[1].uuid, UUID); eq(locked[1].pins, "1111")
+end)
+
 test("shared cancel dialplan written by the GUI is understood by the engine", function()
         local xml = read("dialplan_cancel_shared.xml")
         check(xml:find('expression="^\\*66$"', 1, true), "cancel code is anchored and escaped")
@@ -692,8 +737,9 @@ test("shared cancel dialplan written by the GUI is understood by the engine", fu
         local cfg, err = engine.normalize(function(k) return vars["pa_" .. k] end)
         check(cfg ~= nil, err)
         eq(cfg.mode, "cancel"); eq(#cfg.uuids, 2, "both actions named"); eq(cfg.uuids[1], cfg.uuid)
-        eq(cfg.pin, "2468")
-        local lua_at, pin_at = xml:find('application="lua"', 1, true), xml:find('pa_pin=', 1, true)
+        eq(cfg.pin_for[cfg.uuids[1]], "", "the first action has no PIN"); eq(cfg.pin_for[cfg.uuids[2]], "2468", "the second keeps its own")
+        check(not xml:find('pa_pin=', 1, true), "no single PIN list on a shared code")
+        local lua_at, pin_at = xml:find('application="lua"', 1, true), xml:find('pa_pins=', 1, true)
         check(pin_at and lua_at and pin_at < lua_at and xml:find('disable_app_log=true', 1, true) < pin_at, "PIN set last, application log off around it")
 end)
 
