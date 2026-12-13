@@ -585,7 +585,8 @@ function M.cancel(env, cfg)
 end
 
 -- Stop several actions of one domain. All of them are silenced before any of
--- them is waited for. Returns how many were running, and how many were named.
+-- them is waited for. Returns how many were running, how many were named,
+-- and the uuids of the ones that were running.
 function M.cancel_list(env, domain_name, uuids)
         local store = Store.new(env)
 
@@ -597,11 +598,11 @@ function M.cancel_list(env, domain_name, uuids)
                 end
         end
 
-        local running = 0
+        local stopped = {}
         for _, t in ipairs(targets) do
-                if finish_cancel(env, store, t.cfg, t.state) == "cancelled" then running = running + 1 end
+                if finish_cancel(env, store, t.cfg, t.state) == "cancelled" then stopped[#stopped + 1] = t.cfg.uuid end
         end
-        return running, #targets
+        return #stopped, #targets, stopped
 end
 
 -- A cancel code shared by several actions: stop every one of them that is

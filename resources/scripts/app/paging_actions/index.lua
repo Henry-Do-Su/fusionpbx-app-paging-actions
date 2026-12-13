@@ -187,36 +187,45 @@
                 --PIN: what is running and has no PIN is stopped at once, and a PIN is only asked
                 --for when something that is running needs one
                 if cfg.mode == "cancel" then
+                        --the log lines of a cancel code name the code and the actions it stopped,
+                        --not one fixed action: several actions can be behind the same code
+                        local code = (session:getVariable("destination_number") or ""):gsub("[^%d%*#]", "")
+                        local who = "cancel code " .. code .. " dialled by " .. cfg.initiator .. ": "
                         local open, locked, named = engine.cancel_targets(env, cfg)
                         if #open == 0 and #locked == 0 then
-                                env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator
-                                        .. ": idle (0 of " .. named .. " running)")
+                                env.log("NOTICE", who .. "nothing running (0 of " .. named .. " actions)")
                                 finish(TONE_ERROR)
                                 return
                         end
-                        local stopped = 0
-                        if #open > 0 then
-                                stopped = engine.cancel_list(env, cfg.domain_name, open)
+                        local stopped = {}
+                        local function stop(uuids)
+                                local _, _, done = engine.cancel_list(env, cfg.domain_name, uuids)
+                                for _, uuid in ipairs(done or {}) do stopped[#stopped + 1] = uuid end
                         end
-                        local refused = false
+                        if #open > 0 then stop(open) end
+                        local still_locked = {}
                         if #locked > 0 then
                                 local unlocked = ask_pin(function(digits)
                                         local uuids = engine.unlocked_by(locked, digits)
                                         return #uuids > 0 and uuids or nil
                                 end)
-                                if unlocked then
-                                        stopped = stopped + engine.cancel_list(env, cfg.domain_name, unlocked)
-                                else
-                                        refused = true
-                                        env.log("WARNING", "[" .. cfg.uuid .. "] cancel refused for " .. cfg.initiator
-                                                .. ": no valid PIN after " .. PIN_ATTEMPTS .. " attempts")
+                                local opened = {}
+                                for _, uuid in ipairs(unlocked or {}) do opened[uuid] = true end
+                                for _, t in ipairs(locked) do
+                                        if not opened[t.uuid] then still_locked[#still_locked + 1] = t.uuid end
                                 end
+                                if unlocked then stop(unlocked) end
                         end
-                        env.log("NOTICE", "[" .. cfg.uuid .. "] cancel requested by " .. cfg.initiator .. ": "
-                                .. ((stopped > 0) and "cancelled" or "idle") .. " (" .. stopped .. " of " .. named .. " running)")
-                        if stopped > 0 then
+                        local message = (#stopped > 0)
+                                and ("stopped " .. #stopped .. " of " .. named .. " actions: " .. table.concat(stopped, ", "))
+                                or "stopped nothing"
+                        if #still_locked > 0 then
+                                message = message .. "; no valid PIN for, so still running: " .. table.concat(still_locked, ", ")
+                        end
+                        env.log((#still_locked > 0) and "WARNING" or "NOTICE", who .. message)
+                        if #stopped > 0 then
                                 finish(TONE_CANCELLED)
-                        elseif refused then
+                        elseif #still_locked > 0 then
                                 if session:ready() then session:hangup("NORMAL_CLEARING") end
                         else
                                 finish(TONE_ERROR)

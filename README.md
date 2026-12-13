@@ -152,7 +152,7 @@ The tests exist so the engine can be changed without a PBX and real phones. They
 | `tests/run.sh` | One command to run before committing: lints every PHP and Lua file, then runs both test suites. |
 | `tests/lua/fake_switch.lua` | A small in-memory stand-in for FreeSWITCH. It implements only the API commands the engine sends (hash, originate, conference play / play_status / hup, hupall, uuid_exists, show registrations / channels) on a virtual clock, with several engine calls running side by side. An hour-long announcement with a cancel arriving from a second "thread" runs in milliseconds. |
 | `tests/lua/test_engine.lua` | 300 checks on `engine.lua`: input cleaning, the hang-up command refusing anything but a valid ID, lock contention, stale-lock takeover, cancel while ringing, late legs, loops, time limit, Call back, domain filtering, crash recovery, a cancel code shared by several actions. |
-| `tests/lua/test_index.lua` | 154 checks that run the real `index.lua` with a mocked caller: PIN handling, shared cancel codes, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
+| `tests/lua/test_index.lua` | 157 checks that run the real `index.lua` with a mocked caller: PIN handling, shared cancel codes, tones, joining the conference, the hang-up hook, and the GUI's `run` / `cancel` commands. |
 | `tests/fixtures/dialplan_start.xml`, `dialplan_cancel.xml`, `dialplan_cancel_shared.xml` | Dialplan XML captured from a real FusionPBX after saving an action. A test feeds them to the engine. |
 | `tests/fixtures/dialplan_start_pin.xml` | The same, for an action with a PIN. A test checks the PIN is set last, with the application log off around it. |
 | `tests/fixtures/gui_start_payload.txt` | The command payload the GUI Start button sent on a real FusionPBX. A test decodes it and runs it. |
@@ -199,7 +199,7 @@ Under Advanced > Default Settings, category `paging_actions`. They are copied in
 
 ## Looking at a running action
 
-The engine logs under `[paging_actions]` with the action's ID on every line. The ID is in the address bar of the edit page.
+The engine logs under `[paging_actions]` with the action's ID on every line. The ID is in the address bar of the edit page. When a cancel code is dialled, one line names the code, the extension that dialled it and the IDs of the actions it stopped, for example `cancel code *66 dialled by 1003: stopped 1 of 2 actions: <action id>`. If a PIN was needed and not given, the same line lists what is still running.
 
 ```sh
 # the lock: run id | started | heartbeat | phones in conference | phones targeted | state

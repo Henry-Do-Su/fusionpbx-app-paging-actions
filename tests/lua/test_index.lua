@@ -156,7 +156,9 @@ local function start_vars(overrides)
         for k, val in pairs(overrides or {}) do v[k] = val end
         return v
 end
-local cancel_vars = { pa_uuid = UUID, pa_mode = "cancel", pa_type = "broadcast", pa_name = "Lockdown" }
+local cancel_vars = { pa_uuid = UUID, pa_mode = "cancel", pa_type = "broadcast", pa_name = "Lockdown", destination_number = "*91" }
+
+local function plain(text) return (text:gsub("%-", "%%-")) end
 
 local function executed(session, pattern)
         for _, e in ipairs(session.executed) do
@@ -392,7 +394,7 @@ local UUID2 = "0b6f4c1e-52a7-4f0e-9d3b-7a1c2e4f6a80"
 local UUID3 = "7c2d9e10-3b4a-4c5d-8e6f-112233445566"
 local CONF2 = "pa-" .. UUID2 .. "@" .. DOMAIN
 local function shared_cancel(overrides)
-        local v = { pa_uuid = UUID, pa_uuids = UUID .. "," .. UUID2 .. "," .. UUID3, pa_mode = "cancel", pa_type = "broadcast", pa_name = "Paging actions" }
+        local v = { pa_uuid = UUID, pa_uuids = UUID .. "," .. UUID2 .. "," .. UUID3, pa_mode = "cancel", pa_type = "broadcast", pa_name = "Paging actions", destination_number = "*66" }
         for k, val in pairs(overrides or {}) do v[k] = val end
         return v
 end
@@ -408,7 +410,7 @@ test("one cancel code stops two announcements that are both running", function()
         check(f:run(300), "finished")
         eq(#w.luarun, 2, "two controllers were running"); check(both, "both announcements were playing")
         check(executed(canceller, "640%);%%%(200,100,640%);%%%(200,100,640%)$"), "three beeps")
-        check(w.said("cancelled %(2 of 3 running%)"), "the log says how many were stopped")
+        check(w.said("cancel code %*66 dialled by 1007: stopped 2 of 3 actions: " .. plain(UUID) .. ", " .. plain(UUID2) .. "\n"), "the log names the code, the caller and both actions")
         eq(f:count_tagged(UUID), 0); eq(f:count_tagged(UUID2), 0)
         eq(f.conferences[CONF], nil); eq(f.conferences[CONF2], nil)
         eq(f.hash["paging_actions_" .. UUID], nil); eq(f.hash["paging_actions_" .. UUID2], nil)
@@ -422,16 +424,17 @@ test("a shared cancel code works when only the second action is running", functi
         local again = w.dial("1007", shared_cancel(), 100)
         check(f:run(300), "finished")
         check(executed(canceller, "640%);%%%(200,100,640%);%%%(200,100,640%)$"), "three beeps")
-        check(w.said("cancelled %(1 of 3 running%)"))
+        check(w.said("cancel code %*66 dialled by 1007: stopped 1 of 3 actions: " .. plain(UUID2) .. "\n"), "the log names the action that was stopped, not the first one behind the code")
+        check(not w.said("%[" .. plain(UUID) .. "%] cancel"), "and no line files the cancel under the action that was idle")
         eq(f:count_tagged(UUID2), 0); eq(f.conferences[CONF2], nil)
         check(executed(again, "480,620"), "error tone once nothing is running")
-        check(w.said("idle %(0 of 3 running%)"))
+        check(w.said("cancel code %*66 dialled by 1007: nothing running %(0 of 3 actions%)"))
 end)
 
 -- Lockdown (UUID) has PIN 1111, Partial lockdown (UUID2) has none, both cancelled by the same code
 local BEEPS3 = "640%);%%%(200,100,640%);%%%(200,100,640%)$"
 local function mixed_cancel(overrides)
-        local v = { pa_uuid = UUID, pa_uuids = UUID .. "," .. UUID2, pa_pins = UUID .. ":1111", pa_mode = "cancel", pa_type = "broadcast", pa_name = "Paging actions" }
+        local v = { pa_uuid = UUID, pa_uuids = UUID .. "," .. UUID2, pa_pins = UUID .. ":1111", pa_mode = "cancel", pa_type = "broadcast", pa_name = "Paging actions", destination_number = "*66" }
         for k, val in pairs(overrides or {}) do v[k] = val end
         return v
 end
@@ -465,6 +468,7 @@ test("shared cancel code: the action with a PIN still needs its PIN", function()
         check(f:run(400), "finished")
         eq(bad.prompts, 3, "asked three times"); check(executed(bad, "voicemail_fail_auth"), "wrong PIN refused")
         check(not executed(bad, BEEPS3), "no beeps for a refused cancel")
+        check(w.said("WARNING .*cancel code %*66 dialled by 1007: stopped nothing; no valid PIN for, so still running: " .. plain(UUID) .. "\n"), "the log says what is still running")
         check(still ~= nil and still >= 2, "still running after the wrong PIN")
         eq(good.prompts, 2); check(executed(good, BEEPS3), "right PIN on the second try stops it")
         eq(f:count_tagged(UUID), 0); eq(f.conferences[CONF], nil)
@@ -479,7 +483,7 @@ test("shared cancel code, both running: the open one stops at once, the PIN stop
         local canceller = w.dial("1007", mixed_cancel(), 40, { digits = "1111" })
         check(f:run(400), "finished")
         eq(canceller.prompts, 1); check(executed(canceller, BEEPS3), "three beeps")
-        check(w.said("cancelled %(2 of 2 running%)"))
+        check(w.said("stopped 2 of 2 actions: " .. plain(UUID2) .. ", " .. plain(UUID) .. "\n"), "the open one first, then the one the PIN stopped")
         eq(f:count_tagged(UUID), 0); eq(f:count_tagged(UUID2), 0)
         eq(f.conferences[CONF], nil); eq(f.conferences[CONF2], nil)
 end)
@@ -497,6 +501,7 @@ test("shared cancel code, both running, wrong PIN: only the open one stops", fun
         eq(open_members or 0, 0, "the action without a PIN was stopped")
         check(executed(canceller, "voicemail_fail_auth"), "caller told the PIN failed")
         check(executed(canceller, BEEPS3), "and hears three beeps, because something was stopped")
+        check(w.said("stopped 1 of 2 actions: " .. plain(UUID2) .. "; no valid PIN for, so still running: " .. plain(UUID) .. "\n"), "the log names both")
 end)
 
 test("shared cancel code: a PIN stops only the actions it belongs to", function()
